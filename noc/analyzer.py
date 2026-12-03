@@ -5,6 +5,7 @@ import json
 import ipaddress
 import os
 import re
+import time
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -33,7 +34,12 @@ LIMITE_MENSAGEM = 2600
 MAX_OCORRENCIAS_IA = 250
 MAX_OCORRENCIAS_MENSAGEM = 20
 MAX_HIPOTESE_MENSAGEM = 300
-MAX_TOKENS_RESPOSTA_IA = 1024
+MAX_TOKENS_RESPOSTA_IA = 2048
+try:
+    NOC_AI_RETRIES = max(0, min(int(os.getenv("NOC_AI_RETRIES", "1")), 2))
+except ValueError:
+    NOC_AI_RETRIES = 1
+RETRY_BACKOFF_S = 1.5
 REGRAS_TAGS = RAIZ / "docs" / "regras_tags_zabbix.md"
 NOC_AI_REDACT_DATA = os.getenv("NOC_AI_REDACT_DATA", "true").strip().lower() not in {
     "0", "false", "no", "nao", "não",
@@ -135,6 +141,7 @@ class ResultadoAnalise:
     analise: Optional[AnaliseNOC] = None
     tokens: Optional[dict] = None
     erros: list[str] = field(default_factory=list)
+    avisos: list[str] = field(default_factory=list)
 
 
 def _instrucao_sistema() -> str:
@@ -332,6 +339,23 @@ def _montar_entrada(correlacao: Correlacao) -> tuple[str, list[str], dict[str, s
     return texto + json.dumps(payload, ensure_ascii=False, indent=1), avisos, aliases
 
 
+_AVISO_PSEUDONIMIZACAO = "Identificadores estruturados foram pseudonimizados antes da chamada Gemini."
+
+
+def _eh_erro_transitorio_gemini(exc: Exception) -> bool:
+    """Identifica falhas transitórias (503/429/502/504) elegíveis a 1 tentativa adicional."""
+    codigo = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if codigo in {400, 401, 402, 403, 404}:
+        return False
+    if codigo in {429, 500, 502, 503, 504}:
+        return True
+    nome = type(exc).__name__
+    if nome in {"InternalServerError", "ServiceUnavailableError", "RateLimitError", "APIConnectionError"}:
+        return True
+    txt = str(exc).lower()
+    return any(s in txt for s in ("503", "429", "service unavailable", "high demand", "overloaded"))
+
+
 def _chamar_gemini(entrada: str, modelo: str, thinking: str):
     from google import genai
     from google.genai import types
@@ -342,31 +366,37 @@ def _chamar_gemini(entrada: str, modelo: str, thinking: str):
     if not api_key:
         raise ValueError("GEMINI_API_KEY ausente")
 
-    # O SDK do Google pode repetir automaticamente erros 408/429/5xx. Desative
-    # esses retries para evitar várias chamadas faturáveis em uma única análise;
-    # o resumo determinístico é o fallback quando a hipótese não fica disponível.
+    # Mantém retries automáticos do SDK desativados (attempts=1) e controla localmente
+    # no máximo NOC_AI_RETRIES (padrão 1) somente em erros transitórios (503/429).
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
-    return client.interactions.create(
-        model=modelo,
-        input=entrada,
-        system_instruction=_instrucao_sistema(),
-        generation_config={
-            "thinking_level": thinking,
-            "max_output_tokens": MAX_TOKENS_RESPOSTA_IA,
-        },
-        response_format={
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": AnaliseNOC.model_json_schema(),
-        },
-        store=False,
-        timeout=GEMINI_TIMEOUT_S,
-    )
+    tentativas_max = 1 + NOC_AI_RETRIES
+    for tentativa in range(1, tentativas_max + 1):
+        try:
+            return client.interactions.create(
+                model=modelo,
+                input=entrada,
+                system_instruction=_instrucao_sistema(),
+                generation_config={
+                    "thinking_level": thinking,
+                    "max_output_tokens": MAX_TOKENS_RESPOSTA_IA,
+                },
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": AnaliseNOC.model_json_schema(),
+                },
+                store=False,
+                timeout=GEMINI_TIMEOUT_S,
+            )
+        except Exception as exc:
+            if tentativa >= tentativas_max or not _eh_erro_transitorio_gemini(exc):
+                raise
+            time.sleep(RETRY_BACKOFF_S * tentativa)
 
 
 def _extrair_tokens(interaction) -> Optional[dict]:
@@ -828,13 +858,19 @@ def analisar(correlacao: Correlacao, usar_ia: bool = True, modelo: str = MODELO_
         motivo = f"Nível de thinking inválido: {thinking!r}"
         return ResultadoAnalise(mensagem=mensagem_fallback(correlacao, motivo), origem="fallback", erros=[motivo])
 
-    avisos: list[str] = []
+    avisos_info: list[str] = []
+    erros_reais: list[str] = []
     try:
-        entrada, avisos, aliases = _montar_entrada(correlacao)
+        entrada, avisos_entrada, aliases = _montar_entrada(correlacao)
+        for av in avisos_entrada:
+            if av == _AVISO_PSEUDONIMIZACAO:
+                avisos_info.append(av)
+            else:
+                erros_reais.append(av)
         interaction = _chamar_gemini(entrada, modelo, thinking)
         bruto = interaction.output_text or ""
         analise = AnaliseNOC.model_validate_json(bruto)
-        avisos.extend(_sanitizar(analise, correlacao, aliases))
+        erros_reais.extend(_sanitizar(analise, correlacao, aliases))
     except ValidationError as exc:
         motivo = "resposta da IA fora do formato esperado"
         detalhes = [
@@ -843,14 +879,15 @@ def analisar(correlacao: Correlacao, usar_ia: bool = True, modelo: str = MODELO_
         ]
         return ResultadoAnalise(
             mensagem=mensagem_fallback(correlacao, motivo), origem="fallback",
-            erros=avisos + ([f"{motivo}: {', '.join(detalhes)}"] if detalhes else [motivo]),
+            erros=erros_reais + ([f"{motivo}: {', '.join(detalhes)}"] if detalhes else [motivo]),
+            avisos=avisos_info,
         )
     except Exception as exc:  # noqa: BLE001 - falha da IA nunca bloqueia o resumo de alertas
-        codigo = getattr(exc, "code", None)
+        codigo = getattr(exc, "code", None) or getattr(exc, "status_code", None)
         motivo = f"{type(exc).__name__}" + (f" (HTTP {codigo})" if codigo else "")
         return ResultadoAnalise(mensagem=mensagem_fallback(correlacao, motivo), origem="fallback",
-                                erros=avisos + [motivo])
+                                erros=erros_reais + [motivo], avisos=avisos_info)
 
     mensagem = _mensagem_deterministica(correlacao, analise=analise)
     return ResultadoAnalise(mensagem=mensagem, origem="ia", analise=analise,
-                            tokens=_extrair_tokens(interaction), erros=avisos)
+                            tokens=_extrair_tokens(interaction), erros=erros_reais, avisos=avisos_info)

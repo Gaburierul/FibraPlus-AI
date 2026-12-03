@@ -559,3 +559,138 @@ def test_agente_execucao_paralela_e_aviso_incomplete():
 
     concluido = next(e for e in eventos if e["tipo"] == "concluido")
     assert "limite máximo de tokens de saída" in concluido["texto_completo"]
+
+
+def test_custos_cache_incremental_e_arquivo_rotacionado(tmp_path):
+    from datetime import datetime
+    from noc.consulta import FUSO
+    from noc.custos import limpar_cache_custos, resumo_consumo
+
+    limpar_cache_custos()
+    envios = tmp_path / "envios.jsonl"
+    rot = tmp_path / "envios_20261115_000000.jsonl"
+    linha1 = json.dumps({
+        "quando": "2026-11-18T10:00:00",
+        "origem": "ia",
+        "tokens": {"total_input_tokens": 1000, "total_output_tokens": 200, "total_tokens": 1200},
+    })
+    linha2 = json.dumps({
+        "quando": "2026-11-19T10:00:00",
+        "origem": "ia",
+        "tokens": {"total_input_tokens": 2000, "total_output_tokens": 300, "total_tokens": 2300},
+    })
+    linha_rot = json.dumps({
+        "quando": "2026-11-15T09:00:00",
+        "origem": "ia",
+        "tokens": {"total_input_tokens": 1500, "total_output_tokens": 100, "total_tokens": 1600},
+    })
+
+    envios.write_text(linha1 + "\n", encoding="utf-8")
+    rot.write_text(linha_rot + "\n", encoding="utf-8")
+    ref = datetime(2026, 11, 19, 12, 0, 0, tzinfo=FUSO)
+
+    r1 = resumo_consumo(envios_path=envios, chat_db_path=tmp_path / "none.sqlite3", agora=ref, webhook_gratis=False)
+    assert r1["ultimos_30d"]["chamadas_webhook"] == 2  # rot + linha1
+
+    # Append incremental sem recriar arquivo
+    with envios.open("a", encoding="utf-8") as f:
+        f.write(linha2 + "\n")
+
+    r2 = resumo_consumo(envios_path=envios, chat_db_path=tmp_path / "none.sqlite3", agora=ref, webhook_gratis=False)
+    assert r2["ultimos_30d"]["chamadas_webhook"] == 3  # rot + linha1 + linha2
+    assert r2["hoje"]["chamadas_webhook"] == 1
+    limpar_cache_custos()
+
+
+def test_zabbix_metricas_host_lote_e_cache_resolve_host():
+    from noc.ferramentas_noc import executar_ferramenta, limpar_cache_hosts_zabbix
+
+    limpar_cache_hosts_zabbix()
+    fake_hosts = [
+        {"hostid": "10", "host": "LAB-PE01", "name": "LAB-PE01", "status": "0", "interfaces": [], "hostgroups": []},
+        {"hostid": "20", "host": "LAB-PE02", "name": "LAB-PE02", "status": "0", "interfaces": [], "hostgroups": []},
+    ]
+    fake_items = {
+        "10": [{"name": "Interface XGE0/0/1: Bits sent", "lastvalue": "500000000", "units": "bps", "lastclock": "1700000000"}],
+        "20": [{"name": "Interface XGE0/0/2: Outbound discards", "lastvalue": "42", "units": "eps", "lastclock": "1700000000"}],
+    }
+
+    fake_zbx = MagicMock()
+    fake_zbx.__enter__.return_value = fake_zbx
+    fake_zbx.get_hosts.return_value = fake_hosts
+    fake_zbx.get_items.side_effect = lambda hid, **_kw: fake_items.get(str(hid), [])
+
+    with patch("clients.zabbix.ZabbixClient", return_value=fake_zbx):
+        ok, raw, resumo = executar_ferramenta(
+            "zabbix_metricas_host",
+            {
+                "consultas": [
+                    {"host": "LAB-PE01", "filtros": ["XGE0/0/1"]},
+                    {"host": "LAB-PE02", "filtros": ["XGE0/0/2"]},
+                ]
+            },
+        )
+        assert ok is True
+        dados = json.loads(raw)
+        assert dados["modo"] == "lote"
+        assert dados["total_hosts"] == 2
+        assert dados["resultados"][0]["metricas"][0]["valor"] == "500.00 Mbps"
+        assert dados["resultados"][1]["metricas"][0]["valor"] == "42 eps"
+        assert "2/2" in resumo
+        # resolve_host na rede não deve ser chamado porque ambos estavam no cache
+        fake_zbx.resolve_host.assert_not_called()
+
+    limpar_cache_hosts_zabbix()
+
+
+def test_agente_retry_503_antes_de_emitir_texto():
+    class Fake503(Exception):
+        status_code = 503
+
+    tentativas = {"n": 0}
+
+    def falso_create(**_kwargs):
+        tentativas["n"] += 1
+        if tentativas["n"] == 1:
+            raise Fake503("503 Service Unavailable")
+        return iter([
+            SimpleNamespace(event_type="step.start", index=0, step=SimpleNamespace(type="model_output")),
+            SimpleNamespace(event_type="step.delta", index=0, delta=SimpleNamespace(type="text", text="Recuperado com sucesso.")),
+            SimpleNamespace(
+                event_type="interaction.completed",
+                interaction=SimpleNamespace(
+                    status="completed",
+                    steps=None,
+                    usage={"total_input_tokens": 50, "total_output_tokens": 10, "total_tokens": 60},
+                ),
+            ),
+        ])
+
+    fake_client = SimpleNamespace(interactions=SimpleNamespace(create=falso_create))
+    with patch("noc.agente_investigacao.time.sleep") as mock_sleep:
+        eventos = list(investigar_streaming("Teste retry", modelo="gemini-4-hydrogen", client=fake_client))
+
+    assert tentativas["n"] == 2
+    mock_sleep.assert_called_once()
+    concluido = next(e for e in eventos if e["tipo"] == "concluido")
+    assert concluido["texto_completo"] == "Recuperado com sucesso."
+
+
+def test_poller_limpar_abertos_antigos_e_slug_consultar(tmp_path):
+    import time
+    from scripts.consultar import _slug
+    from scripts.poller_zabbix import EstadoPoller
+
+    assert _slug("Plantão noturno_20261203_0759") == "plantao_noturno_20261203_0759"
+    assert _slug("Plantão diurno") == "plantao_diurno"
+
+    est = EstadoPoller(tmp_path / "poller.sqlite3", lookback_min=5)
+    agora = int(time.time())
+    est.salvar_problema_aberto("old_1", {"_event_clock": agora - 45 * 86400, "event_name": "Antigo"})
+    est.salvar_problema_aberto("new_1", {"_event_clock": agora - 3600, "event_name": "Recente"})
+
+    removidos = est.limpar_abertos_antigos(max_idade_dias=30)
+    assert removidos == 1
+    assert est.problema_aberto("old_1") is None
+    assert est.problema_aberto("new_1") is not None
+    est.fechar()

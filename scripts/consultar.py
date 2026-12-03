@@ -36,6 +36,7 @@ load_dotenv(RAIZ / ".env")
 from noc.consulta import (ESCOPOS, FUSO, Resumo, agrupar, buscar_ativos,  # noqa: E402
                           buscar_historico, filtrar, formatar_markdown, formatar_texto,
                           para_alertas, para_dict)
+from noc.parser import normalizar  # noqa: E402
 
 PLANTOES = {
     # nome: (hora início, dia de início relativo à data, hora fim, dia de fim relativo)
@@ -85,7 +86,7 @@ def _titulo(args, janela) -> str:
 
 
 def _slug(texto: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", texto.lower()).strip("_")[:60] or "consulta"
+    return re.sub(r"[^a-z0-9]+", "_", normalizar(texto)).strip("_")[:60] or "consulta"
 
 
 def _plural(n: int, singular: str, plural: str) -> str:

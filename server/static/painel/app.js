@@ -17,6 +17,7 @@
     backdrop: document.getElementById("sidebar-backdrop"),
     btnMenuMobile: document.getElementById("btn-menu-mobile"),
     btnNovaConversa: document.getElementById("btn-nova-conversa"),
+    btnExportarMd: document.getElementById("btn-exportar-md"),
     btnTema: document.getElementById("btn-tema"),
     buscaConversas: document.getElementById("busca-conversas"),
     listaConversas: document.getElementById("lista-conversas"),
@@ -305,12 +306,85 @@
     fecharSidebarMobile();
   }
 
+  function atualizarBotaoExportar() {
+    if (!el.btnExportarMd) return;
+    const temMsgs = Boolean(state.conversaId && el.messagesContainer.children.length > 0);
+    el.btnExportarMd.classList.toggle("hidden", !temMsgs);
+  }
+
+  function slugArquivo(texto) {
+    return String(texto || "verificacao")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48) || "verificacao";
+  }
+
+  async function exportarConversaMarkdown() {
+    if (!state.conversaId) return;
+    try {
+      const resp = await fetch(`/api/conversas/${encodeURIComponent(state.conversaId)}`);
+      if (!resp.ok) return;
+      const conv = await resp.json();
+      const agora = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const stamp = `${agora.getFullYear()}${pad(agora.getMonth() + 1)}${pad(agora.getDate())}_${pad(agora.getHours())}${pad(agora.getMinutes())}`;
+      const linhas = [
+        `# ${conv.titulo || "Verificação NOC"}`,
+        "",
+        `- **Exportado em:** ${pad(agora.getDate())}/${pad(agora.getMonth() + 1)}/${agora.getFullYear()} ${pad(agora.getHours())}:${pad(agora.getMinutes())}`,
+        `- **ID da conversa:** \`${conv.id}\``,
+        "",
+        "---",
+        "",
+      ];
+      for (const m of conv.mensagens || []) {
+        const autor = m.papel === "user" ? "Analista NOC" : `Verificação NOC (${nomeModeloCurto(m.modelo)})`;
+        linhas.push(`## ${autor} — ${fmtDataCurta(m.criada_em)}`);
+        linhas.push("");
+        linhas.push(String(m.conteudo || "").trim());
+        if (m.papel === "assistant" && m.tokens && m.tokens.total_tokens) {
+          const custoTxt = m.custo_estimado && typeof m.custo_estimado.brl === "number"
+            ? ` · Custo est.: ${fmtBrl(m.custo_estimado.brl)}`
+            : "";
+          linhas.push("");
+          linhas.push(`> *Modelo: ${m.modelo || "-"} · Tokens: ${m.tokens.total_tokens}${custoTxt}*`);
+        }
+        linhas.push("");
+        linhas.push("---");
+        linhas.push("");
+      }
+      const blob = new Blob([linhas.join("\n")], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `noc_${slugArquivo(conv.titulo)}_${stamp}.md`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (_) {
+      // Silencioso em caso de cancelamento
+    }
+  }
+
+  function aprofundarComNeon() {
+    if (state.streaming) return;
+    definirModelo("gemini-4-neon");
+    enviarPergunta(
+      "Aprofunde a análise anterior com o Neon: verifique métricas atuais e séries temporais dos equipamentos críticos ou pendentes, avalie correlações técnicas reais (enlaces, PONs ou IXC quando aplicável) e consolide o diagnóstico completo."
+    );
+  }
+
   function novaVerificacao() {
     state.conversaId = null;
     el.tituloAtivo.textContent = "Nova verificação";
     el.messagesContainer.innerHTML = "";
     el.emptyState.classList.remove("hidden");
     renderListaConversas();
+    atualizarBotaoExportar();
     el.inputMensagem.focus();
     fecharSidebarMobile();
   }
@@ -364,8 +438,12 @@
     const chip = msg.papel === "assistant" && msg.modelo
       ? `<span class="model-chip">${esc(nomeModeloCurto(msg.modelo))}</span>`
       : "";
+    const ehHydrogen = msg.papel === "assistant" && !(msg.modelo || "").includes("neon");
+    const deepBtn = ehHydrogen
+      ? `<button class="btn-copy-md btn-deep-neon" type="button" title="Reanalisar e aprofundar com Gemini 4 Neon">Aprofundar com Neon</button>`
+      : "";
     const copyBtn = msg.papel === "assistant"
-      ? `<button class="btn-copy-md" type="button">Copiar</button>`
+      ? `<button class="btn-copy-md btn-copy-only" type="button">Copiar</button>`
       : "";
     const ferrHtml = msg.papel === "assistant" ? criarHtmlFerramentas(msg.ferramentas, false) : "";
     const tok = msg.tokens || {};
@@ -390,6 +468,7 @@
         <div class="msg-author"><span>${autor}</span>${chip}</div>
         <div class="msg-actions">
           <span>${esc(fmtDataCurta(msg.criada_em))}</span>
+          ${deepBtn}
           ${copyBtn}
         </div>
       </div>
@@ -398,7 +477,11 @@
       ${footerHtml}
     `;
 
-    const btnCopy = card.querySelector(".btn-copy-md");
+    const btnDeep = card.querySelector(".btn-deep-neon");
+    if (btnDeep) {
+      btnDeep.addEventListener("click", aprofundarComNeon);
+    }
+    const btnCopy = card.querySelector(".btn-copy-only");
     if (btnCopy) {
       btnCopy.addEventListener("click", () => {
         navigator.clipboard.writeText(msg.conteudo || "").then(() => {
@@ -414,10 +497,12 @@
     el.messagesContainer.innerHTML = "";
     if (!mensagens.length) {
       el.emptyState.classList.remove("hidden");
+      atualizarBotaoExportar();
       return;
     }
     el.emptyState.classList.add("hidden");
     mensagens.forEach((m) => el.messagesContainer.appendChild(criarCardMensagem(m)));
+    atualizarBotaoExportar();
     scrollToBottom();
   }
 
@@ -455,7 +540,8 @@
           <span class="model-chip">${esc(nomeModeloCurto(state.modelo))}</span>
         </div>
         <div class="msg-actions">
-          <button class="btn-copy-md hidden" type="button">Copiar</button>
+          <button class="btn-copy-md btn-deep-neon hidden" type="button" title="Reanalisar e aprofundar com Gemini 4 Neon">Aprofundar com Neon</button>
+          <button class="btn-copy-md btn-copy-only hidden" type="button">Copiar</button>
         </div>
       </div>
       <div class="live-status"><span class="spinner"></span><span class="live-status-text">Iniciando investigação...</span></div>
@@ -474,7 +560,8 @@
     const thoughtContent = card.querySelector(".thought-content");
     const mdBody = card.querySelector(".md-body");
     const footerEl = card.querySelector(".msg-footer");
-    const copyBtn = card.querySelector(".btn-copy-md");
+    const deepBtn = card.querySelector(".btn-deep-neon");
+    const copyBtn = card.querySelector(".btn-copy-only");
 
     const ferramentasAtivas = [];
     let textoAcumulado = "";
@@ -581,6 +668,10 @@
                   <span>Tokens: ${esc(ev.tokens.total_tokens)} (entrada ${esc(ev.tokens.total_input_tokens || 0)} · saída ${esc(ev.tokens.total_output_tokens || 0)}${thoughtSpan})</span>
                   ${custoSpan}`;
               }
+              if (deepBtn && !(ev.modelo || state.modelo || "").includes("neon")) {
+                deepBtn.classList.remove("hidden");
+                deepBtn.onclick = aprofundarComNeon;
+              }
               copyBtn.classList.remove("hidden");
               copyBtn.onclick = () => {
                 navigator.clipboard.writeText(textoAcumulado).then(() => {
@@ -588,6 +679,7 @@
                   setTimeout(() => (copyBtn.textContent = "Copiar"), 1500);
                 });
               };
+              atualizarBotaoExportar();
             } else if (ev.tipo === "erro") {
               statusEl.classList.add("hidden");
               mdBody.innerHTML = `<div class="error-banner">${esc(ev.mensagem || "Erro ao processar solicitação.")}</div>`;
@@ -1037,6 +1129,7 @@
   el.backdrop.addEventListener("click", fecharSidebarMobile);
 
   el.btnTema.addEventListener("click", alternarTema);
+  if (el.btnExportarMd) el.btnExportarMd.addEventListener("click", exportarConversaMarkdown);
   el.btnNovaConversa.addEventListener("click", novaVerificacao);
   el.btnFecharQuick.addEventListener("click", fecharQuickPanel);
 

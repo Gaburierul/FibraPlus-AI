@@ -13,16 +13,29 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
+
 from noc.consulta import FUSO
 
 RAIZ = Path(__file__).resolve().parent.parent
+load_dotenv(RAIZ / ".env")
 ENVIOS_PATH_PADRAO = RAIZ / "logs" / "envios.jsonl"
 CHAT_DB_PADRAO = RAIZ / "logs" / "painel_chat.sqlite3"
+
+_ENVIOS_CACHE_LOCK = threading.Lock()
+_ENVIOS_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def limpar_cache_custos() -> None:
+    """Limpa o cache incremental em memória da leitura de envios.jsonl."""
+    with _ENVIOS_CACHE_LOCK:
+        _ENVIOS_CACHE.clear()
 
 # Preços oficiais Paid Tier (USD por 1M tokens).
 # Tokens de raciocínio (thinking) são faturados na mesma tarifa de saída.
@@ -104,32 +117,108 @@ def _parse_data_iso(valor: str) -> datetime | None:
         return None
 
 
-def _carregar_eventos_webhook(envios_path: Path, modelo_padrao_webhook: str) -> list[dict[str, Any]]:
-    if not envios_path.exists():
+def _parse_linha_envio(linha: str, modelo_padrao_webhook: str) -> dict[str, Any] | None:
+    if not linha.strip():
+        return None
+    try:
+        d = json.loads(linha)
+    except ValueError:
+        return None
+    if d.get("origem") != "ia":
+        return None
+    tok = d.get("tokens")
+    if not isinstance(tok, dict) or not tok:
+        return None
+    dt = _parse_data_iso(str(d.get("quando") or ""))
+    if dt is None:
+        return None
+    modelo = str(d.get("modelo") or modelo_padrao_webhook).strip()
+    return {
+        "dt": dt,
+        "fonte": "webhook",
+        "modelo": modelo,
+        "tokens": tok,
+    }
+
+
+def _ler_arquivo_envios_cached(arquivo: Path, modelo_padrao_webhook: str) -> list[dict[str, Any]]:
+    if not arquivo.exists():
         return []
-    itens: list[dict[str, Any]] = []
-    for linha in envios_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not linha.strip():
-            continue
+    try:
+        st = arquivo.stat()
+    except OSError:
+        return []
+
+    chave = (str(arquivo.resolve()), modelo_padrao_webhook)
+    with _ENVIOS_CACHE_LOCK:
+        entrada = _ENVIOS_CACHE.get(chave)
+        if entrada and entrada["tamanho"] == st.st_size and entrada["mtime_ns"] == st.st_mtime_ns:
+            return list(entrada["itens"])
+
+        if entrada and st.st_size >= entrada["offset"]:
+            offset_inicial = entrada["offset"]
+            itens = list(entrada["itens"])
+        else:
+            offset_inicial = 0
+            itens = []
+
         try:
-            d = json.loads(linha)
-        except ValueError:
-            continue
-        if d.get("origem") != "ia":
-            continue
-        tok = d.get("tokens")
-        if not isinstance(tok, dict) or not tok:
-            continue
-        dt = _parse_data_iso(str(d.get("quando") or ""))
-        if dt is None:
-            continue
-        modelo = str(d.get("modelo") or modelo_padrao_webhook).strip()
-        itens.append({
-            "dt": dt,
-            "fonte": "webhook",
-            "modelo": modelo,
-            "tokens": tok,
-        })
+            with arquivo.open("rb") as f:
+                f.seek(offset_inicial)
+                bruto = f.read()
+        except OSError:
+            return itens
+
+        # Processa apenas linhas completas (ou EOF); preserva offset exato do último \n
+        ultimo_nl = bruto.rfind(b"\n")
+        if ultimo_nl != -1:
+            bloco = bruto[: ultimo_nl + 1]
+            novo_offset = offset_inicial + len(bloco)
+            resto = bruto[ultimo_nl + 1 :]
+        else:
+            bloco = b""
+            novo_offset = offset_inicial
+            resto = bruto
+
+        for linha in bloco.decode("utf-8", errors="replace").splitlines():
+            ev = _parse_linha_envio(linha, modelo_padrao_webhook)
+            if ev is not None:
+                itens.append(ev)
+
+        # Caso a última linha do arquivo ainda não termine em \n, inclui na lista retornada
+        # sem avançar o offset até a quebra de linha definitiva.
+        extras: list[dict[str, Any]] = []
+        if resto.strip():
+            ev_fim = _parse_linha_envio(resto.decode("utf-8", errors="replace"), modelo_padrao_webhook)
+            if ev_fim is not None:
+                extras.append(ev_fim)
+
+        _ENVIOS_CACHE[chave] = {
+            "offset": novo_offset,
+            "tamanho": st.st_size,
+            "mtime_ns": st.st_mtime_ns,
+            "itens": itens,
+        }
+        return itens + extras
+
+
+def _carregar_eventos_webhook(envios_path: Path, modelo_padrao_webhook: str) -> list[dict[str, Any]]:
+    arquivos: list[Path] = []
+    # Inclui arquivos rotacionados (envios_*.jsonl) recentes do mesmo diretório para preservar a janela de 30d
+    if envios_path.parent.exists():
+        limite_mtime = datetime.now().timestamp() - 45 * 86400
+        for rot in sorted(envios_path.parent.glob(f"{envios_path.stem}_*.jsonl")):
+            try:
+                if rot.stat().st_mtime >= limite_mtime:
+                    arquivos.append(rot)
+            except OSError:
+                continue
+    if envios_path.exists():
+        arquivos.append(envios_path)
+
+    itens: list[dict[str, Any]] = []
+    for arq in arquivos:
+        itens.extend(_ler_arquivo_envios_cached(arq, modelo_padrao_webhook))
     return itens
 
 

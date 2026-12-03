@@ -165,11 +165,21 @@ if not MODO_TESTE:
 
 
 _ENVIO_LOCK = threading.Lock()
+MAX_ENVIOS_LOG_BYTES = _int_env("NOC_ENVIOS_MAX_BYTES", 10_485_760, 102_400, 104_857_600)
 
 
 def _registrar_envio(registro: dict[str, Any]) -> None:
+    destino = PASTA_LOGS / "envios.jsonl"
     with _ENVIO_LOCK:
-        with open(PASTA_LOGS / "envios.jsonl", "a", encoding="utf-8") as f:
+        try:
+            if destino.exists() and destino.stat().st_size >= MAX_ENVIOS_LOG_BYTES:
+                carimbo = datetime.now().strftime("%Y%m%d_%H%M%S")
+                arquivo_rot = PASTA_LOGS / f"envios_{carimbo}.jsonl"
+                destino.replace(arquivo_rot)
+                log.info("Rotação automática de envios.jsonl -> %s", arquivo_rot.name)
+        except OSError as exc:
+            log.warning("Falha ao rotacionar envios.jsonl (%s); mantendo arquivo atual", type(exc).__name__)
+        with open(destino, "a", encoding="utf-8") as f:
             f.write(json.dumps(registro, ensure_ascii=False, default=str) + "\n")
 
 
@@ -231,6 +241,8 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
     if USAR_IA and not MODO_TESTE and not IA_AUTO_ENVIO:
         registro["ia_auto_envio"] = "desativada; resumo determinístico enviado"
         log.info("Hipótese da IA não incluída no envio real; use NOC_AI_AUTO_SEND=true após validar o fluxo")
+    for aviso in getattr(resultado, "avisos", None) or []:
+        log.debug("Análise (info): %s", aviso)
     for erro in resultado.erros:
         log.warning("Análise: %s", erro)
 

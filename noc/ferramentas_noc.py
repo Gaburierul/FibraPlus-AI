@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -353,15 +354,38 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
         "type": "function",
         "name": "zabbix_metricas_host",
         "description": (
-            "Consulta valores atuais de métricas (item.get) de um host no Zabbix: tráfego de interfaces "
-            "(Bits), utilização, erros, descartes, status operacional, sinal óptico, temperatura, CPU, uptime ou VLANs."
+            "Consulta valores atuais de métricas (item.get) de um ou vários hosts no Zabbix: tráfego de interfaces "
+            "(Bits), utilização, erros, descartes, status operacional, sinal óptico, temperatura, CPU, uptime ou VLANs. "
+            "Para checar vários equipamentos com interfaces diferentes de uma só vez, use 'consultas'."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "host": {
                     "type": "string",
-                    "description": "Nome exato, parcial ou hostid do equipamento no Zabbix.",
+                    "description": "Nome exato, parcial ou hostid de um único equipamento no Zabbix.",
+                },
+                "hosts": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Opcional: lista de até 8 equipamentos para consultar com os mesmos 'filtros'.",
+                },
+                "consultas": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "host": {"type": "string", "description": "Nome ou hostid do equipamento."},
+                            "filtros": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Trechos de métricas deste equipamento.",
+                            },
+                            "filtro_chave": {"type": "string"},
+                        },
+                        "required": ["host"],
+                    },
+                    "description": "Opcional: lote de até 8 equipamentos com filtros individuais em uma única chamada paralela.",
                 },
                 "filtros": {
                     "type": "array",
@@ -374,10 +398,9 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
                 },
                 "limite": {
                     "type": "integer",
-                    "description": "Máximo de métricas retornadas (padrão 80, máx 180).",
+                    "description": "Máximo de métricas por host (padrão 80 em consulta única; padrão 35 em lote; máx 180).",
                 },
             },
-            "required": ["host"],
         },
     },
     {
@@ -784,19 +807,57 @@ def _tool_zabbix_buscar_hosts(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _tool_zabbix_metricas_host(args: dict[str, Any]) -> dict[str, Any]:
-    from clients.zabbix import ZabbixClient
+def _resolver_host_com_cache(zbx: Any, host_alvo: str) -> dict[str, Any] | None:
+    """Resolve host via catálogo em cache (0 ms de rede) com fallback para zbx.resolve_host."""
+    termo = (host_alvo or "").strip()
+    if not termo:
+        return None
+    try:
+        catalogo = _obter_catalogo_hosts_zabbix(zbx)
+    except Exception:  # noqa: BLE001
+        catalogo = []
 
-    host_alvo = str(args.get("host") or "").strip()
-    filtros = [normalizar(str(f)) for f in (args.get("filtros") or []) if str(f).strip()]
-    filtro_chave = str(args.get("filtro_chave") or "").strip() or None
-    limite = max(1, min(int(args.get("limite", 80)), 180))
+    if catalogo:
+        if termo.isdigit():
+            for h in catalogo:
+                if str(h.get("hostid") or "") == termo:
+                    return {"hostid": h["hostid"], "name": h["name"], "host": h["host"]}
+        termo_norm = normalizar(termo)
+        for h in catalogo:
+            if normalizar(h.get("name") or "") == termo_norm or normalizar(h.get("host") or "") == termo_norm:
+                return {"hostid": h["hostid"], "name": h["name"], "host": h["host"]}
+        parciais = [
+            h for h in catalogo
+            if termo_norm and (
+                termo_norm in normalizar(h.get("name") or "")
+                or termo_norm in normalizar(h.get("host") or "")
+            )
+        ]
+        if parciais:
+            parciais.sort(
+                key=lambda h: (
+                    not normalizar(h.get("name") or "").startswith(termo_norm),
+                    len(h.get("name") or ""),
+                )
+            )
+            escolhido = parciais[0]
+            return {"hostid": escolhido["hostid"], "name": escolhido["name"], "host": escolhido["host"]}
 
-    with ZabbixClient() as zbx:
-        host = zbx.resolve_host(host_alvo)
-        if not host:
-            return {"ok": False, "erro": f"Host não encontrado no Zabbix: {host_alvo!r}"}
-        itens = zbx.get_items(host["hostid"], search_key=filtro_chave, limit=5000)
+    return zbx.resolve_host(termo)
+
+
+def _coletar_metricas_unico_host(
+    zbx: Any,
+    host_alvo: str,
+    filtros_raw: list[Any],
+    filtro_chave: str | None,
+    limite: int,
+) -> dict[str, Any]:
+    filtros = [normalizar(str(f)) for f in filtros_raw if str(f).strip()]
+    host = _resolver_host_com_cache(zbx, host_alvo)
+    if not host:
+        return {"ok": False, "host_solicitado": host_alvo, "erro": f"Host não encontrado no Zabbix: {host_alvo!r}"}
+    itens = zbx.get_items(host["hostid"], search_key=filtro_chave, limit=5000)
 
     filtrados = []
     for it in sorted(itens, key=lambda x: x.get("name", "")):
@@ -820,6 +881,61 @@ def _tool_zabbix_metricas_host(args: dict[str, Any]) -> dict[str, Any]:
         "exibindo": min(len(filtrados), limite),
         "metricas": filtrados[:limite],
     }
+
+
+def _tool_zabbix_metricas_host(args: dict[str, Any]) -> dict[str, Any]:
+    from clients.zabbix import ZabbixClient
+
+    consultas_raw = args.get("consultas")
+    hosts_raw = args.get("hosts")
+    filtros_padrao = list(args.get("filtros") or [])
+    filtro_chave_padrao = str(args.get("filtro_chave") or "").strip() or None
+
+    lote: list[tuple[str, list[Any], str | None]] = []
+    if isinstance(consultas_raw, list) and consultas_raw:
+        for item in consultas_raw[:8]:
+            if isinstance(item, dict) and str(item.get("host") or "").strip():
+                h_nome = str(item["host"]).strip()
+                f_item = list(item.get("filtros") or filtros_padrao)
+                fk_item = str(item.get("filtro_chave") or "").strip() or filtro_chave_padrao
+                lote.append((h_nome, f_item, fk_item))
+    elif isinstance(hosts_raw, list) and hosts_raw:
+        for h_nome in hosts_raw[:8]:
+            if str(h_nome).strip():
+                lote.append((str(h_nome).strip(), filtros_padrao, filtro_chave_padrao))
+
+    if lote:
+        limite_lote = max(1, min(int(args.get("limite", 35)), 80))
+        # Aquece o cache de hosts uma única vez antes de disparar o pool paralelo
+        with ZabbixClient() as zbx_warm:
+            try:
+                _obter_catalogo_hosts_zabbix(zbx_warm)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _exec_item(pedido: tuple[str, list[Any], str | None]) -> dict[str, Any]:
+            h_nome, f_item, fk_item = pedido
+            with ZabbixClient() as zbx_local:
+                return _coletar_metricas_unico_host(zbx_local, h_nome, f_item, fk_item, limite_lote)
+
+        if len(lote) > 1:
+            with ThreadPoolExecutor(max_workers=min(5, len(lote))) as pool:
+                resultados = list(pool.map(_exec_item, lote))
+        else:
+            resultados = [_exec_item(lote[0])]
+        return {
+            "ok": any(r.get("ok") for r in resultados),
+            "modo": "lote",
+            "total_hosts": len(resultados),
+            "resultados": resultados,
+        }
+
+    host_alvo = str(args.get("host") or "").strip()
+    if not host_alvo:
+        return {"ok": False, "erro": "Informe 'host', 'hosts' ou 'consultas' em zabbix_metricas_host."}
+    limite = max(1, min(int(args.get("limite", 80)), 180))
+    with ZabbixClient() as zbx:
+        return _coletar_metricas_unico_host(zbx, host_alvo, filtros_padrao, filtro_chave_padrao, limite)
 
 
 def _tool_zabbix_historico_metrica(args: dict[str, Any]) -> dict[str, Any]:
@@ -846,7 +962,7 @@ def _tool_zabbix_historico_metrica(args: dict[str, Any]) -> dict[str, Any]:
     usar_trends = janela_s > 48 * 3600
 
     with ZabbixClient() as zbx:
-        host = zbx.resolve_host(host_alvo)
+        host = _resolver_host_com_cache(zbx, host_alvo)
         if not host:
             return {"ok": False, "erro": f"Host não encontrado no Zabbix: {host_alvo!r}"}
         todos_itens = zbx.get_items(host["hostid"], limit=5000)
@@ -1038,31 +1154,39 @@ def _tool_ravicor_consultar(args: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+def _ler_ultimas_linhas(caminho: Path, max_bytes: int = 131_072) -> list[str]:
+    """Lê apenas o trecho final de arquivos de log grandes sem carregá-los inteiros na RAM."""
+    if not caminho.exists():
+        return []
+    tamanho = caminho.stat().st_size
+    with caminho.open("rb") as f:
+        if tamanho > max_bytes:
+            f.seek(tamanho - max_bytes)
+            f.readline()  # descarta primeira linha potencialmente cortada ao meio
+        return f.read().decode("utf-8", errors="replace").splitlines()
+
+
 def _tool_noc_saude_e_logs(args: dict[str, Any]) -> dict[str, Any]:
     ultimos = max(1, min(int(args.get("ultimos_envios", 10)), 30))
     testar_apis = bool(args.get("testar_apis", False))
 
     envios_path = RAIZ / "logs" / "envios.jsonl"
     envios: list[dict[str, Any]] = []
-    if envios_path.exists():
-        linhas = envios_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        for linha in linhas[-ultimos:]:
-            try:
-                envios.append(json.loads(linha))
-            except ValueError:
-                continue
+    for linha in _ler_ultimas_linhas(envios_path)[-ultimos:]:
+        try:
+            envios.append(json.loads(linha))
+        except ValueError:
+            continue
 
     webhook_path = RAIZ / "logs" / "webhook.log"
     ultimos_eventos: list[str] = []
-    if webhook_path.exists():
-        linhas = webhook_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        for linha in reversed(linhas):
-            if "Recebido" in linha and ("PROBLEMA" in linha or "RESOLVIDO" in linha):
-                partes = linha.split("INFO noc.webhook:")
-                ultimos_eventos.append(partes[1].strip() if len(partes) > 1 else linha.strip())
-                if len(ultimos_eventos) >= 12:
-                    break
-        ultimos_eventos.reverse()
+    for linha in reversed(_ler_ultimas_linhas(webhook_path, max_bytes=262_144)):
+        if "Recebido" in linha and ("PROBLEMA" in linha or "RESOLVIDO" in linha):
+            partes = linha.split("INFO noc.webhook:")
+            ultimos_eventos.append(partes[1].strip() if len(partes) > 1 else linha.strip())
+            if len(ultimos_eventos) >= 12:
+                break
+    ultimos_eventos.reverse()
 
     resultado: dict[str, Any] = {
         "ok": True,
@@ -1141,6 +1265,9 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
     if nome == "zabbix_buscar_hosts":
         return f"{dados.get('total', 0)} hosts encontrados"
     if nome == "zabbix_metricas_host":
+        if dados.get("modo") == "lote":
+            ok_cnt = sum(1 for r in (dados.get("resultados") or []) if r.get("ok"))
+            return f"Métricas coletadas em {ok_cnt}/{dados.get('total_hosts', 0)} equipamentos"
         return f"{dados.get('total_encontradas', 0)} métricas em {dados.get('host', '?')}"
     if nome == "zabbix_historico_metrica":
         return f"{len(dados.get('series') or [])} séries analisadas em {dados.get('host', '?')}"

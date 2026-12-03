@@ -4,7 +4,7 @@ title Inicializador NOC FibraPlus - Telegram / Webhook
 cd /d C:\FibraPlus-AI
 
 echo [1/3] Iniciando Servidor Webhook (Porta 8089)...
-start "1. NOC - Servidor Webhook (Porta 8089)" cmd /k "cd /d C:\FibraPlus-AI && .\.venv\Scripts\python.exe -m uvicorn server.webhook:app --host 127.0.0.1 --port 8089 --reload"
+start "1. NOC - Servidor Webhook (Porta 8089)" cmd /k "cd /d C:\FibraPlus-AI && .\.venv\Scripts\python.exe -m uvicorn server.webhook:app --host 127.0.0.1 --port 8089"
 timeout /t 4 /nobreak > nul
 
 echo [2/3] Iniciando Tunel Ngrok (Porta 8089)...

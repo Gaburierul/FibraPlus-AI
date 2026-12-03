@@ -3,10 +3,10 @@ Monitoramento Contínuo de Infraestrutura e Incidentes - FibraPlus AI NOC
 Fuso Horário Oficial: America/Campo_Grande (UTC-4)
 
 Execução periódica para:
-1. Consultar a API do Zabbix (problemas da janela recente e ativos).
+1. Consultar a API do Zabbix (problemas da janela recente e ativos) via ``noc.consulta``.
 2. Cruzar dados de equipamentos com o Ravicor.
 3. Separar quedas de clientes (ONUs) de incidentes de infraestrutura (Backbone, PE, OLT, Switches).
-4. Correlacionar eventos temporais.
+4. Correlacionar eventos temporais diretamente a partir dos eventos estruturados.
 5. Diagnosticar causa raiz com IA (Gemini) e fallback determinístico.
 6. Gravar histórico em logs/monitor_historico.jsonl.
 """
@@ -16,76 +16,73 @@ import argparse
 import json
 import sys
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from pathlib import Path
 
-# Configuração de caminhos e encoding
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ))
 
-for stream in (sys.stdout, sys.stderr):
+for _stream in (sys.stdout, sys.stderr):
     try:
-        stream.reconfigure(encoding="utf-8")
-    except Exception:
+        _stream.reconfigure(encoding="utf-8")
+    except (AttributeError, OSError):
         pass
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv  # noqa: E402
+
 load_dotenv(RAIZ / ".env")
 
-try:
-    import zoneinfo
-    FUSO_CAMPO_GRANDE = zoneinfo.ZoneInfo("America/Campo_Grande")
-except Exception:
-    FUSO_CAMPO_GRANDE = timezone(timedelta(hours=-4))
-
-from clients.zabbix import ZabbixClient
-from clients.ravicor import RavicorClient
-from noc.parser import parse_alertas
-from noc.correlator import correlacionar
-from noc.analyzer import MODELO_PADRAO, THINKING_NIVEIS, THINKING_PADRAO, analisar
+from clients.ravicor import RavicorClient  # noqa: E402
+from clients.zabbix import ZabbixClient  # noqa: E402
+from noc.analyzer import MODELO_PADRAO, THINKING_NIVEIS, THINKING_PADRAO, analisar  # noqa: E402
+from noc.consulta import FUSO, SEVERIDADES, agrupar, buscar_ativos, para_alertas  # noqa: E402
+from noc.correlator import correlacionar  # noqa: E402
 
 PASTA_LOGS = RAIZ / "logs"
 PASTA_LOGS.mkdir(exist_ok=True)
 HISTORICO_PATH = PASTA_LOGS / "monitor_historico.jsonl"
 
-SEVERITY_MAP = {
-    "0": "Not classified",
-    "1": "Information",
-    "2": "Warning",
-    "3": "Average",
-    "4": "High",
-    "5": "Disaster"
-}
 
 def carregar_base_ravicor(r_client: RavicorClient) -> dict[str, dict]:
     """Carrega mapa de hosts para cruzamento rápido."""
-    ravi_db = {}
+    ravi_db: dict[str, dict] = {}
     try:
-        # Concentradoras
-        concentradoras = r_client._call("concentradora", "list").get("data", [])
-        for c in concentradoras:
-            nome = c.get("nome", "").strip().lower()
+        for c in r_client.list_concentradoras():
+            if not isinstance(c, dict):
+                continue
+            nome = str(c.get("nome") or c.get("name") or "").strip().lower()
             if nome:
                 ravi_db[nome] = {"tipo": "Concentradora", "ip": c.get("ip", "N/A"), "dados": c}
-        
-        # Dispositivos por grupo
-        grupos = r_client.list_device_groups()
-        for g in grupos:
-            devs = r_client.list_devices(group_id=g.get("id"))
-            for d in devs:
-                nome = d.get("name", "").strip().lower()
+
+        for g in r_client.list_device_groups():
+            if not isinstance(g, dict):
+                continue
+            for d in r_client.list_devices(group_id=g.get("id")):
+                if not isinstance(d, dict):
+                    continue
+                nome = str(d.get("name") or d.get("nome") or "").strip().lower()
                 if nome:
-                    ravi_db[nome] = {"tipo": "Dispositivo", "ip": d.get("ip", "N/A"), "grupo": g.get("name"), "dados": d}
-    except Exception as exc:
+                    ravi_db[nome] = {
+                        "tipo": "Dispositivo",
+                        "ip": d.get("ip", "N/A"),
+                        "grupo": g.get("name"),
+                        "dados": d,
+                    }
+    except Exception as exc:  # noqa: BLE001
         print(f"⚠️ Aviso ao carregar base Ravicor: {exc}")
     return ravi_db
 
-def executar_monitoramento(janela_min: int = 30, usar_ia: bool = True,
-                           modelo: str = MODELO_PADRAO, thinking: str = THINKING_PADRAO):
-    agora_local = datetime.now(FUSO_CAMPO_GRANDE)
+
+def executar_monitoramento(
+    janela_min: int = 30,
+    usar_ia: bool = True,
+    modelo: str = MODELO_PADRAO,
+    thinking: str = THINKING_PADRAO,
+):
+    agora_local = datetime.now(FUSO)
     agora_ts = int(time.time())
     inicio_janela_ts = agora_ts - (janela_min * 60)
-    inicio_local = datetime.fromtimestamp(inicio_janela_ts, FUSO_CAMPO_GRANDE)
+    inicio_local = datetime.fromtimestamp(inicio_janela_ts, FUSO)
 
     print("=" * 75)
     print("📡 [FIBRAPLUS AI NOC] MONITORAMENTO DE INFRAESTRUTURA")
@@ -93,40 +90,29 @@ def executar_monitoramento(janela_min: int = 30, usar_ia: bool = True,
     print(f"⏱️  Janela de Análise: Últimos {janela_min} minutos (desde {inicio_local.strftime('%H:%M:%S')})")
     print("=" * 75)
 
-    zabbix = ZabbixClient()
-    
-    # Conexão com Ravicor
-    ravi_db = {}
+    ravi_db: dict[str, dict] = {}
     try:
-        ravicor = RavicorClient()
-        ravi_db = carregar_base_ravicor(ravicor)
-    except Exception as exc:
+        with RavicorClient() as ravicor:
+            ravi_db = carregar_base_ravicor(ravicor)
+    except Exception as exc:  # noqa: BLE001
         print(f"⚠️ Ravicor indisponível nesta checagem: {exc}")
 
-    # Consulta problemas no Zabbix
     print("🔍 Consultando problemas ativos e recentes no Zabbix...")
-    todos_problemas = zabbix.get_problems(limit=150, severity_min=2)
+    with ZabbixClient() as zabbix:
+        todos_eventos, avisos = buscar_ativos(zabbix, severidade_min=2)
 
-    # Filtrar problemas da janela
-    problemas_janela = [p for p in todos_problemas if int(p.get("clock", 0)) >= inicio_janela_ts]
-    
-    # Separar Clientes vs Infraestrutura
-    problemas_clientes = []
-    problemas_infra = []
+    for av in avisos:
+        print(f"⚠️ {av}")
 
-    for p in problemas_janela:
-        nome_alerta = p.get("name", "")
-        if nome_alerta.lower().startswith("cliente"):
-            problemas_clientes.append(p)
-        else:
-            problemas_infra.append(p)
+    eventos_janela = [e for e in todos_eventos if e.clock >= inicio_janela_ts]
+    eventos_clientes = [e for e in eventos_janela if e.eh_cliente]
+    eventos_infra = [e for e in eventos_janela if not e.eh_cliente]
 
-    print(f"📊 Total de eventos na janela: {len(problemas_janela)}")
-    print(f"   ├─ Clientes (ONUs / FTTH): {len(problemas_clientes)}")
-    print(f"   └─ Infraestrutura (Backbone / PEs / OLTs / Switches): {len(problemas_infra)}")
+    print(f"📊 Total de eventos na janela: {len(eventos_janela)}")
+    print(f"   ├─ Clientes (ONUs / FTTH): {len(eventos_clientes)}")
+    print(f"   └─ Infraestrutura (Backbone / PEs / OLTs / Switches): {len(eventos_infra)}")
 
-    # Se não houver problemas de infraestrutura
-    if not problemas_infra and not problemas_clientes:
+    if not eventos_infra and not eventos_clientes:
         print("\n✅ NENHUM INCIDENTE DETECTADO! Toda a infraestrutura está operando normalmente.")
         resultado_log = {
             "timestamp": agora_local.isoformat(),
@@ -135,74 +121,30 @@ def executar_monitoramento(janela_min: int = 30, usar_ia: bool = True,
             "status": "NORMAL",
             "infra_count": 0,
             "clientes_count": 0,
-            "mensagem": "Nenhum incidente detectado na janela."
+            "mensagem": "Nenhum incidente detectado na janela.",
         }
         with open(HISTORICO_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(resultado_log, ensure_ascii=False) + "\n")
         return resultado_log
 
-    # Mapear triggers para obter os hosts
-    trigger_ids = list({p["objectid"] for p in problemas_infra})
-    trigger_map = {}
-    if trigger_ids:
-        triggers = zabbix._call("trigger.get", {
-            "triggerids": trigger_ids,
-            "selectHosts": ["hostid", "host", "name"],
-            "output": ["triggerid", "description"]
-        })
-        trigger_map = {t["triggerid"]: t for t in triggers}
-
-    # Montar texto dos alertas no formato padrão
-    alertas_formatados = []
     detalhes_infra = []
-
-    for p in sorted(problemas_infra, key=lambda x: int(x.get("clock", 0))):
-        t_id = p["objectid"]
-        hosts_info = trigger_map.get(t_id, {}).get("hosts", [{"name": "Desconhecido", "host": "Desconhecido"}])
-        host_obj = hosts_info[0]
-        host_name = host_obj.get("name", "Desconhecido")
-        host_key = host_obj.get("host", "").lower()
-        
-        name = p.get("name", "Unknown")
-        sev = SEVERITY_MAP.get(str(p.get("severity", "0")), "Average")
-        dt_str = datetime.fromtimestamp(int(p.get("clock", 0)), FUSO_CAMPO_GRANDE).strftime("%H:%M:%S em %Y.%m.%d")
-        tags_str = ", ".join([f"{t['tag']}: {t['value']}" for t in p.get("tags", [])])
-
-        # Cruzar com Ravicor
-        ravi_info = ravi_db.get(host_key) or ravi_db.get(host_name.lower())
-        info_extra = ""
-        if ravi_info:
-            info_extra = f" [Ravicor: {ravi_info['tipo']} | IP: {ravi_info['ip']}]"
-
-        bloco = [
-            "🛑🛑 Problema: 🛑🛑",
-            f"Equipamento: {host_name}{info_extra}",
-            f"Nome do problema: {name}",
-            f"Nível: {sev}",
-            f"Iniciado às: {dt_str}"
-        ]
-        if tags_str:
-            bloco.append(f"Tags: {tags_str}")
-        bloco.append("")
-        alertas_formatados.append("\n".join(bloco))
-
+    for e in sorted(eventos_infra, key=lambda x: x.clock):
+        ravi_info = ravi_db.get(e.host_tecnico.lower()) or ravi_db.get(e.host.lower())
         detalhes_infra.append({
-            "equipamento": host_name,
-            "problema": name,
-            "nivel": sev,
-            "horario": dt_str,
-            "ravicor": ravi_info
+            "equipamento": e.host,
+            "problema": e.problema,
+            "nivel": SEVERIDADES.get(e.severidade, "Average"),
+            "horario": e.horario.strftime("%H:%M:%S em %Y.%m.%d"),
+            "ravicor": ravi_info,
         })
 
-    # Adicionar sumário de ONUs se houver
-    if problemas_clientes:
-        print(f"\n👥 Detecção de Clientes Isolados: {len(problemas_clientes)} quedas registradas no período.")
+    if eventos_clientes:
+        print(f"\n👥 Detecção de Clientes Isolados: {len(eventos_clientes)} quedas registradas no período.")
 
-    if alertas_formatados:
-        texto_alertas = "\n".join(alertas_formatados)
-        parse = parse_alertas(texto_alertas)
-        correlacao = correlacionar(parse.alertas, janela_min=10)
-        
+    if eventos_infra:
+        alertas = para_alertas(agrupar(eventos_infra))
+        correlacao = correlacionar(alertas, janela_min=10)
+
         print("\n🧠 Analisando causa raiz e correlação de incidentes com a IA...")
         analise = analisar(correlacao, usar_ia=usar_ia, modelo=modelo, thinking=thinking)
 
@@ -217,11 +159,11 @@ def executar_monitoramento(janela_min: int = 30, usar_ia: bool = True,
             "fuso": "America/Campo_Grande",
             "janela_min": janela_min,
             "status": "INCIDENTES_DETECTADOS",
-            "infra_count": len(problemas_infra),
-            "clientes_count": len(problemas_clientes),
+            "infra_count": len(eventos_infra),
+            "clientes_count": len(eventos_clientes),
             "detalhes": detalhes_infra,
             "origem_analise": analise.origem,
-            "mensagem": analise.mensagem
+            "mensagem": analise.mensagem,
         }
     else:
         print("\nℹ️ Apenas incidentes pontuais de clientes identificados (sem impacto em infraestrutura central).")
@@ -231,16 +173,16 @@ def executar_monitoramento(janela_min: int = 30, usar_ia: bool = True,
             "janela_min": janela_min,
             "status": "APENAS_CLIENTES",
             "infra_count": 0,
-            "clientes_count": len(problemas_clientes),
-            "mensagem": f"{len(problemas_clientes)} cliente(s) com queda pontual."
+            "clientes_count": len(eventos_clientes),
+            "mensagem": f"{len(eventos_clientes)} cliente(s) com queda pontual.",
         }
 
-    # Salva no histórico
     with open(HISTORICO_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(resultado_log, ensure_ascii=False) + "\n")
 
     print(f"\n💾 Registro salvo com sucesso em: {HISTORICO_PATH}")
     return resultado_log
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Monitoramento Contínuo de Infraestrutura e Incidentes")
@@ -251,5 +193,9 @@ if __name__ == "__main__":
                         help="Nível de raciocínio do Gemini")
     args = parser.parse_args()
 
-    executar_monitoramento(janela_min=args.janela, usar_ia=not args.offline,
-                           modelo=args.modelo, thinking=args.thinking)
+    executar_monitoramento(
+        janela_min=args.janela,
+        usar_ia=not args.offline,
+        modelo=args.modelo,
+        thinking=args.thinking,
+    )

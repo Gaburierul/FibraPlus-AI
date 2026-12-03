@@ -85,7 +85,32 @@ class EstadoPoller:
         self.db.execute("DELETE FROM problemas_abertos WHERE objectid=?", (objectid,))
         self.db.commit()
 
+    def limpar_abertos_antigos(self, max_idade_dias: int = 30) -> int:
+        """Remove problemas órfãos antigos (> max_idade_dias) e compacta o WAL."""
+        limite_clock = int(time.time()) - max(1, max_idade_dias) * 86400
+        rows = self.db.execute("SELECT objectid, payload FROM problemas_abertos").fetchall()
+        expirados: list[tuple[str]] = []
+        for oid, raw in rows:
+            try:
+                clock = int(json.loads(raw).get("_event_clock", 0))
+            except (ValueError, TypeError, AttributeError):
+                clock = 0
+            if clock <= 0 or clock < limite_clock:
+                expirados.append((oid,))
+        if expirados:
+            self.db.executemany("DELETE FROM problemas_abertos WHERE objectid=?", expirados)
+            self.db.commit()
+        try:
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        return len(expirados)
+
     def fechar(self) -> None:
+        try:
+            self.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
         self.db.close()
 
 
@@ -204,9 +229,15 @@ def confirmar_modo_teste(url: str, permitir_real: bool) -> None:
     LOG.info("Webhook acessível | modo_teste=%s", health.get("modo_teste"))
 
 
-def enviar_evento(url: str, token: str, payload: dict[str, Any]) -> str:
+def enviar_evento(
+    url: str,
+    token: str,
+    payload: dict[str, Any],
+    session: requests.Session | None = None,
+) -> str:
+    http = session or requests
     try:
-        resposta = requests.post(
+        resposta = http.post(
             url, json=payload, headers={"X-Webhook-Token": token}, timeout=15
         )
     except requests.RequestException as exc:
@@ -226,7 +257,8 @@ def enviar_evento(url: str, token: str, payload: dict[str, Any]) -> str:
 
 
 def processar_pagina(client: ZabbixClient, estado: EstadoPoller, url: str, token: str,
-                     limite: int, severidade_minima: int) -> tuple[int, int, bool]:
+                     limite: int, severidade_minima: int,
+                     http_session: requests.Session | None = None) -> tuple[int, int, bool]:
     cursor = estado.obter("ultimo_eventid")
     if cursor is None:
         inicio = int(estado.obter("inicio_backfill") or int(time.time()))
@@ -258,7 +290,7 @@ def processar_pagina(client: ZabbixClient, estado: EstadoPoller, url: str, token
         # alerta previamente aceito usa a severidade original do problema.
         deve_enviar = severidade_referencia >= severidade_minima
         if deve_enviar:
-            estado_envio = enviar_evento(url, token, payload)
+            estado_envio = enviar_evento(url, token, payload, session=http_session)
             enviados += estado_envio != "ignorado"
             ignorados += estado_envio == "ignorado"
             LOG.info("eventid=%s valor=%s host=%s severidade=%s resultado=%s",
@@ -335,16 +367,27 @@ def main() -> int:
         return 2
 
     estado = EstadoPoller(args.estado, args.lookback)
+    removidos_init = estado.limpar_abertos_antigos(max_idade_dias=30)
+    if removidos_init:
+        LOG.info("Limpeza inicial do estado SQLite: %d problema(s) órfão(s) removido(s)", removidos_init)
+    ultima_limpeza_ts = time.monotonic()
+    http_session = requests.Session()
     LOG.info("Polling iniciado | intervalo=%ss | severidade mínima=%s | cursor=%s",
              args.intervalo, args.severidade_minima, estado.obter("ultimo_eventid") or "backfill")
     try:
         while True:
             try:
                 enviados, ignorados, pagina_cheia = processar_pagina(
-                    client, estado, args.url, token, args.limite, args.severidade_minima
+                    client, estado, args.url, token, args.limite, args.severidade_minima,
+                    http_session=http_session,
                 )
                 LOG.info("Consulta concluída | encaminhados=%d | ignorados=%d",
                          enviados, ignorados)
+                if (time.monotonic() - ultima_limpeza_ts) >= 86_400:
+                    removidos = estado.limpar_abertos_antigos(max_idade_dias=30)
+                    if removidos:
+                        LOG.info("Manutenção diária SQLite: %d problema(s) órfão(s) removido(s)", removidos)
+                    ultima_limpeza_ts = time.monotonic()
                 if args.uma_vez:
                     if pagina_cheia:
                         LOG.warning("Página cheia; execute novamente para continuar o backlog")
@@ -360,6 +403,8 @@ def main() -> int:
         LOG.info("Polling interrompido pelo operador")
         return 0
     finally:
+        http_session.close()
+        client.close()
         estado.fechar()
 
 

@@ -84,15 +84,22 @@ def _verificar_ia() -> tuple[bool, str]:
         return False, f"Modelo {modelo} erro: {msg[:100]}"
 
 
+def _ler_ultimas_linhas(caminho: Path, max_bytes: int = 131_072) -> list[str]:
+    if not caminho.exists():
+        return []
+    tamanho = caminho.stat().st_size
+    with caminho.open("rb") as f:
+        if tamanho > max_bytes:
+            f.seek(tamanho - max_bytes)
+            f.readline()
+        return f.read().decode("utf-8", errors="replace").splitlines()
+
+
 def _resumo_envios(limite: int = 10) -> list[dict]:
     """Lê as últimas linhas de logs/envios.jsonl."""
     caminho = RAIZ / "logs" / "envios.jsonl"
-    if not caminho.exists():
-        return []
-
-    linhas = caminho.read_text(encoding="utf-8").strip().splitlines()
     resultado = []
-    for linha in linhas[-limite:]:
+    for linha in _ler_ultimas_linhas(caminho)[-limite:]:
         try:
             resultado.append(json.loads(linha))
         except Exception:
@@ -103,12 +110,8 @@ def _resumo_envios(limite: int = 10) -> list[dict]:
 def _ultimos_eventos_webhook(limite: int = 8) -> list[str]:
     """Extrai os últimos alertas recebidos do arquivo logs/webhook.log."""
     caminho = RAIZ / "logs" / "webhook.log"
-    if not caminho.exists():
-        return []
-
-    linhas = caminho.read_text(encoding="utf-8", errors="replace").splitlines()
     eventos = []
-    for linha in reversed(linhas):
+    for linha in reversed(_ler_ultimas_linhas(caminho, max_bytes=262_144)):
         if "Recebido" in linha and ("PROBLEMA" in linha or "RESOLVIDO" in linha):
             # Limpa formatação básica
             partes = linha.split("INFO noc.webhook:")

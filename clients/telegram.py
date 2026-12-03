@@ -34,6 +34,16 @@ class TelegramClient:
             raise TelegramErro("TELEGRAM_BOT_TOKEN ausente no .env")
         if not 0 < self.timeout <= 120:
             raise TelegramErro("MESSAGING_TIMEOUT_S deve estar entre 0 e 120 segundos.")
+        self._session = requests.Session()
+
+    def close(self) -> None:
+        self._session.close()
+
+    def __enter__(self) -> TelegramClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def enviar_texto(self, destino: str, texto: str, tentativas: int = 3) -> dict[str, Any]:
         """Envia texto; repete 429 e falhas de conexão, nunca timeouts de leitura.
@@ -60,7 +70,7 @@ class TelegramClient:
         
         for tentativa in range(1, tentativas + 1):
             try:
-                resp = requests.post(url, json=payload, timeout=self.timeout)
+                resp = self._session.post(url, json=payload, timeout=self.timeout)
             except requests.ConnectionError as exc:
                 # Exceções HTTP podem incluir a URL completa, que contém o token do bot:
                 # só o nome da classe é propagado.

@@ -121,7 +121,7 @@ Ravicor usando EXCLUSIVAMENTE as ferramentas somente leitura disponíveis.
    - **Cidades, POPs e múltiplos alvos:** passe os **nomes completos das cidades** diretamente em `zabbix_buscar_hosts(buscas=["Cidade A", "Cidade B"])` (uma única chamada busca sem acento em nomes, IPs e *hostgroups* de cidades do Zabbix — não desperdice chamadas chutando siglas). Para problemas ou histórico de várias cidades/hosts simultaneamente, use `termos=[...]` com `qualquer_termo=true` em `zabbix_problemas_ativos` e `zabbix_historico_eventos`.
    - **Chamadas em paralelo:** quando precisar checar métricas/séries/PONs de vários equipamentos independentes, emita múltiplas chamadas de ferramenta na mesma rodada (elas são executadas em paralelo). Evite repetir consultas idênticas que já retornaram vazio.
    - Comece amplo (ex.: `zabbix_problemas_ativos` ou `zabbix_historico_eventos`) e **separe explicitamente o que continua ATIVO agora do que já RESOLVEU na janela** (citando horário de resolução e duração). Nunca apresente eventos já resolvidos (`status="RESOLVIDO"`) como se ainda estivessem ativos.
-   - **Proatividade técnica:** quando o analista pedir verificação ou diagnóstico de incidentes, não pare apenas na listagem de triggers nem recomende que o analista vá consultar níveis de RX/TX, utilização de banda ou descartes que você mesmo pode checar: faça uma 2ª rodada com `zabbix_metricas_host` (ou `zabbix_resumo_olt_pon` / `ixc_diagnosticar_cliente`) nos equipamentos críticos da janela para já entregar o diagnóstico fechado com os valores atuais reais (tráfego em Mbps/Gbps, % de uso, descartes em eps, status operacional `1=up`/`2=down` e sinal óptico em dBm).
+   - **Proatividade técnica:** quando o analista pedir verificação ou diagnóstico de incidentes, não pare apenas na listagem de triggers nem recomende que o analista vá consultar níveis de RX/TX, utilização de banda ou descartes que você mesmo pode checar: faça uma 2ª rodada com `zabbix_metricas_host(consultas=[...])` (lote de até 8 equipamentos com filtros individuais em uma só chamada) e/ou `zabbix_resumo_olt_pon` / `ixc_diagnosticar_cliente` cobrindo **todos** os equipamentos críticos/ativos da janela (sem deixar equipamentos ativos sem métricas `—`) para já entregar o diagnóstico fechado com os valores atuais reais (tráfego em Mbps/Gbps, % de uso, descartes em eps, status operacional `1=up`/`2=down` e sinal óptico em dBm).
    - Quando o analista perguntar sobre um cliente, IP ou serial, consulte o IXC diretamente.
 5. **Privacidade / LGPD:** jamais peça ou tente inferir CPF, CNPJ, telefone, endereço
    residencial ou dados de faturas; trabalhe somente com dados técnicos operacionais.
@@ -170,6 +170,19 @@ def _acumular_tokens(acumulado: dict[str, int], usage: Any) -> None:
         v = dados.get(k)
         if isinstance(v, (int, float)):
             acumulado[k] = acumulado.get(k, 0) + int(v)
+
+
+def _eh_erro_transitorio_chat(exc: Exception) -> bool:
+    codigo = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if codigo in {400, 401, 402, 403, 404}:
+        return False
+    if codigo in {429, 500, 502, 503, 504}:
+        return True
+    nome = type(exc).__name__
+    if nome in {"InternalServerError", "ServiceUnavailableError", "RateLimitError", "APIConnectionError"}:
+        return True
+    txt = str(exc).lower()
+    return any(s in txt for s in ("503", "429", "service unavailable", "high demand", "overloaded"))
 
 
 def _formatar_erro_api(exc: Exception, modelo: str) -> str:
@@ -294,83 +307,99 @@ def investigar_streaming(
         status_interacao = ""
         texto_rodada: list[str] = []
 
-        try:
-            stream = genai_client.interactions.create(
-                model=model_id,
-                input=history,
-                system_instruction=system_instruction,
-                tools=TOOLS_DECLARATIONS,
-                store=False,
-                stream=True,
-                generation_config={
-                    "thinking_level": thinking_level,
-                    "thinking_summaries": "auto",
-                    "max_output_tokens": MAX_OUTPUT_TOKENS,
-                },
-            )
+        for tentativa in range(1, 3):
+            step_buffers = {}
+            assembled_steps = None
+            status_interacao = ""
+            texto_rodada = []
+            emitiu_algo = False
+            try:
+                stream = genai_client.interactions.create(
+                    model=model_id,
+                    input=history,
+                    system_instruction=system_instruction,
+                    tools=TOOLS_DECLARATIONS,
+                    store=False,
+                    stream=True,
+                    generation_config={
+                        "thinking_level": thinking_level,
+                        "thinking_summaries": "auto",
+                        "max_output_tokens": MAX_OUTPUT_TOKENS,
+                    },
+                )
 
-            for event in stream:
-                etype = getattr(event, "event_type", None)
-                if etype == "error":
-                    err_obj = getattr(event, "error", None)
-                    msg_err = getattr(err_obj, "message", None) or str(err_obj or "Erro no streaming Gemini.")
-                    yield {"tipo": "erro", "mensagem": msg_err}
-                    return
+                for event in stream:
+                    etype = getattr(event, "event_type", None)
+                    if etype == "error":
+                        err_obj = getattr(event, "error", None)
+                        msg_err = getattr(err_obj, "message", None) or str(err_obj or "Erro no streaming Gemini.")
+                        yield {"tipo": "erro", "mensagem": msg_err}
+                        return
 
-                if etype == "step.start":
-                    idx = getattr(event, "index", len(step_buffers))
-                    step = getattr(event, "step", None)
-                    stype = getattr(step, "type", None) or ""
-                    buf: dict[str, Any] = {"type": stype}
-                    if stype == "function_call":
-                        buf["id"] = getattr(step, "id", "") or ""
-                        buf["name"] = getattr(step, "name", "") or ""
-                        buf["arguments_initial"] = getattr(step, "arguments", None) or {}
-                        buf["arguments_raw"] = ""
-                    step_buffers[idx] = buf
+                    if etype == "step.start":
+                        idx = getattr(event, "index", len(step_buffers))
+                        step = getattr(event, "step", None)
+                        stype = getattr(step, "type", None) or ""
+                        buf: dict[str, Any] = {"type": stype}
+                        if stype == "function_call":
+                            buf["id"] = getattr(step, "id", "") or ""
+                            buf["name"] = getattr(step, "name", "") or ""
+                            buf["arguments_initial"] = getattr(step, "arguments", None) or {}
+                            buf["arguments_raw"] = ""
+                        step_buffers[idx] = buf
 
-                elif etype == "step.delta":
-                    idx = getattr(event, "index", 0)
-                    delta = getattr(event, "delta", None)
-                    dtype = getattr(delta, "type", None)
-                    buf = step_buffers.setdefault(idx, {})
+                    elif etype == "step.delta":
+                        idx = getattr(event, "index", 0)
+                        delta = getattr(event, "delta", None)
+                        dtype = getattr(delta, "type", None)
+                        buf = step_buffers.setdefault(idx, {})
 
-                    if dtype == "text":
-                        chunk = getattr(delta, "text", "") or ""
-                        if chunk:
-                            buf["text"] = buf.get("text", "") + chunk
-                            texto_rodada.append(chunk)
-                            texto_final_acumulado.append(chunk)
-                            yield {"tipo": "texto", "delta": chunk}
-                    elif dtype == "thought_summary":
-                        content = getattr(delta, "content", None)
-                        chunk = getattr(content, "text", "") if content is not None else getattr(delta, "text", "")
-                        if chunk:
-                            buf["summary"] = buf.get("summary", "") + chunk
-                            yield {"tipo": "pensamento", "texto": chunk}
-                    elif dtype == "thought_signature":
-                        sig = getattr(delta, "signature", "") or ""
-                        if sig:
-                            buf["signature"] = buf.get("signature", "") + sig
-                    elif dtype == "arguments_delta":
-                        frag = getattr(delta, "arguments", "") or ""
-                        if frag:
-                            buf["arguments_raw"] = buf.get("arguments_raw", "") + frag
+                        if dtype == "text":
+                            chunk = getattr(delta, "text", "") or ""
+                            if chunk:
+                                emitiu_algo = True
+                                buf["text"] = buf.get("text", "") + chunk
+                                texto_rodada.append(chunk)
+                                texto_final_acumulado.append(chunk)
+                                yield {"tipo": "texto", "delta": chunk}
+                        elif dtype == "thought_summary":
+                            content = getattr(delta, "content", None)
+                            chunk = getattr(content, "text", "") if content is not None else getattr(delta, "text", "")
+                            if chunk:
+                                emitiu_algo = True
+                                buf["summary"] = buf.get("summary", "") + chunk
+                                yield {"tipo": "pensamento", "texto": chunk}
+                        elif dtype == "thought_signature":
+                            sig = getattr(delta, "signature", "") or ""
+                            if sig:
+                                buf["signature"] = buf.get("signature", "") + sig
+                        elif dtype == "arguments_delta":
+                            frag = getattr(delta, "arguments", "") or ""
+                            if frag:
+                                buf["arguments_raw"] = buf.get("arguments_raw", "") + frag
 
-                elif etype == "interaction.completed":
-                    inter = getattr(event, "interaction", None)
-                    if inter is not None:
-                        status_interacao = str(getattr(inter, "status", "") or "")
-                        _acumular_tokens(tokens_totais, getattr(inter, "usage", None))
-                        steps_inter = getattr(inter, "steps", None)
-                        if steps_inter:
-                            assembled_steps = [
-                                s.model_dump(exclude_none=True) if hasattr(s, "model_dump") else dict(s)
-                                for s in steps_inter
-                            ]
-        except Exception as exc:  # noqa: BLE001
-            yield {"tipo": "erro", "mensagem": _formatar_erro_api(exc, nome_amigavel)}
-            return
+                    elif etype == "interaction.completed":
+                        inter = getattr(event, "interaction", None)
+                        if inter is not None:
+                            status_interacao = str(getattr(inter, "status", "") or "")
+                            _acumular_tokens(tokens_totais, getattr(inter, "usage", None))
+                            steps_inter = getattr(inter, "steps", None)
+                            if steps_inter:
+                                assembled_steps = [
+                                    s.model_dump(exclude_none=True) if hasattr(s, "model_dump") else dict(s)
+                                    for s in steps_inter
+                                ]
+                break
+            except Exception as exc:  # noqa: BLE001
+                if tentativa < 2 and not emitiu_algo and _eh_erro_transitorio_chat(exc):
+                    yield {
+                        "tipo": "status",
+                        "texto": f"{nome_amigavel} temporariamente instável; tentando novamente...",
+                    }
+                    time.sleep(1.8)
+                    continue
+                yield {"tipo": "erro", "mensagem": _formatar_erro_api(exc, nome_amigavel)}
+                return
 
         steps_turno = assembled_steps if assembled_steps is not None else _reconstruir_steps_stream(step_buffers)
         function_calls = [s for s in steps_turno if s.get("type") == "function_call"]

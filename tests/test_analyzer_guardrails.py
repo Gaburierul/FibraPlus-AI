@@ -320,6 +320,69 @@ class AnalyzerGuardrailTests(unittest.TestCase):
         self.assertIn("POP-SUL-OLT01", msg)
         self.assertIn("ocorrências omitidas do resumo.", msg)
 
+    def test_retry_transitorio_503_recupera_mas_402_nao_repete(self):
+        class Fake503(Exception):
+            status_code = 503
+
+        class Fake402(Exception):
+            status_code = 402
+
+        tentativas = {"n": 0}
+
+        def criar_com_falha_503(**_kwargs):
+            tentativas["n"] += 1
+            if tentativas["n"] == 1:
+                raise Fake503("Service Unavailable")
+            return SimpleNamespace(output_text='{}')
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake-test-key"}):
+            with patch("noc.analyzer.time.sleep") as mock_sleep:
+                with patch("google.genai.Client") as criar_cliente:
+                    criar_cliente.return_value.interactions.create.side_effect = criar_com_falha_503
+                    res = _chamar_gemini("{}", "gemini-test", "minimal")
+                    self.assertEqual(res.output_text, "{}")
+                    self.assertEqual(tentativas["n"], 2)
+                    mock_sleep.assert_called_once()
+
+                with patch("google.genai.Client") as criar_cliente:
+                    criar_cliente.return_value.interactions.create.side_effect = Fake402("Depleted")
+                    with self.assertRaises(Fake402):
+                        _chamar_gemini("{}", "gemini-test", "minimal")
+                    self.assertEqual(criar_cliente.return_value.interactions.create.call_count, 1)
+
+    def test_pseudonimizacao_vai_para_avisos_e_nao_polui_erros(self):
+        from datetime import datetime
+        from noc.analyzer import analisar
+        from noc.correlator import correlacionar
+        from noc.parser import Alerta, PROBLEMA
+
+        correlacao = correlacionar([
+            Alerta(
+                status=PROBLEMA,
+                equipamento="LAB-PE-01",
+                ip="192.0.2.10",
+                problema="Interface down",
+                inicio=datetime(2026, 12, 3, 10, 0, 0),
+                tags={"backbone": "1"},
+                origem="ZABBIX",
+            )
+        ])
+        fake_inter = SimpleNamespace(
+            output_text=(
+                '{"causa_raiz_provavel":"Possível falha de enlace no EQUIPAMENTO_1.",'
+                '"confianca":"media","evidencias":["EQUIPAMENTO_1"],'
+                '"dados_faltantes":[],"hipoteses_por_grupo":[]}'
+            ),
+            usage={"total_input_tokens": 100, "total_output_tokens": 50, "total_tokens": 150},
+        )
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake-test-key"}):
+            with patch("noc.analyzer._chamar_gemini", return_value=fake_inter):
+                res = analisar(correlacao, usar_ia=True)
+
+        self.assertEqual(res.origem, "ia")
+        self.assertEqual(res.erros, [])
+        self.assertTrue(any("pseudonimizados" in av for av in res.avisos))
+
 
 if __name__ == "__main__":
     unittest.main()

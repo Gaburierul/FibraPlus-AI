@@ -896,6 +896,17 @@ body {
   border-color: var(--border-strong);
 }
 
+.btn-deep-neon {
+  color: var(--primary);
+  border-color: var(--primary-soft);
+  background: var(--primary-soft);
+}
+
+.btn-deep-neon:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
 /* Bloco de Etapas (Ferramentas executadas) */
 .tools-accordion {
   margin-bottom: 12px;
