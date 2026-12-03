@@ -295,6 +295,11 @@ body {
   color: var(--primary);
 }
 
+.quick-btn-full {
+  grid-column: span 2;
+  justify-content: center;
+}
+
 /* Histórico */
 .sidebar-history {
   flex: 1;
@@ -621,6 +626,11 @@ body {
   box-shadow: var(--shadow-sm);
 }
 
+.quick-panel.quick-panel-tall {
+  max-height: 78vh;
+  flex: 1 0 auto;
+}
+
 .quick-panel-head {
   padding: 12px 20px;
   display: flex;
@@ -718,6 +728,216 @@ body {
   font-size: 18px;
   font-weight: 700;
   color: var(--text);
+}
+
+/* Central de Relatórios de Plantão */
+.report-layout {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 14px;
+  min-height: 360px;
+}
+
+.report-list-col {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  overflow: hidden;
+  max-height: 60vh;
+}
+
+.report-list-toolbar {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.report-search {
+  min-width: 0;
+  width: 100%;
+}
+
+.report-filter-pills {
+  display: flex;
+  gap: 5px;
+}
+
+.filter-pill {
+  flex: 1;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter-pill.active,
+.filter-pill:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.report-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.report-empty-item {
+  padding: 12px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.report-item {
+  padding: 8px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.report-item:hover {
+  border-color: var(--border-strong);
+}
+
+.report-item.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.report-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.report-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.report-item-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.report-item-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.report-del-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.report-del-btn:hover {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.report-viewer-col {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 14px 16px;
+  overflow-y: auto;
+  max-height: 60vh;
+}
+
+.report-placeholder {
+  color: var(--text-muted);
+  margin: 24px 0;
+  text-align: center;
+}
+
+.report-viewer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.report-viewer-head h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 15px;
+  color: var(--text);
+}
+
+.report-viewer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.report-viewer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.report-viewer-actions a {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.report-trunc-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.report-md-body {
+  font-size: 13px;
 }
 
 /* Área de Mensagens */
@@ -1305,5 +1525,8 @@ table.noc-table td.mono {
   }
   .model-opt .model-hint {
     display: none;
+  }
+  .report-layout {
+    grid-template-columns: 1fr;
   }
 }

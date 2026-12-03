@@ -106,7 +106,7 @@ Para investigar incidentes interativamente no navegador (isolado da porta `8089`
 
 Acesse **`http://127.0.0.1:8090`**:
 - **Chat investigativo (SSE):** alterna entre **Hydrogen** (`gemini-4-hydrogen`, padrão rápido) e **Neon** (`gemini-4-neon`, investigações complexas) sobre um catálogo fechado de 12 ferramentas somente leitura (Zabbix eventos/métricas/séries/PON-OLT, IXC diagnóstico/`radacct`/fibra/O.S., Ravicor e logs do NOC), com histórico salvo em `logs/painel_chat.sqlite3`.
-- **Consultas rápidas (Sem IA):** atalhos de 1 clique para *Infra ativa*, *Saúde do NOC*, *Consulta IXC + radacct* e *Saúde PON/OLT*, sem gastar tokens da API Gemini.
+- **Consultas rápidas e Relatórios de Plantão (Sem IA):** atalhos de 1 clique para *Infra ativa*, *Saúde do NOC*, *Consulta IXC + radacct*, *Saúde PON/OLT* e *Relatórios de Plantão* (Diurno 08h–18h / Noturno 18h–08h com visualização, geração sob demanda, download `.md` e exportação para PDF), sem gastar tokens da API Gemini.
 - **Segurança:** roda exclusivamente em `127.0.0.1:8090` (não exposto pelo túnel Ngrok da porta `8089`) e nunca expõe dados pessoais/financeiros do IXC.
 
 ## 🛠️ Scripts Operacionais, Consultas e Testes

@@ -694,3 +694,111 @@ def test_poller_limpar_abertos_antigos_e_slug_consultar(tmp_path):
     assert est.problema_aberto("old_1") is None
     assert est.problema_aberto("new_1") is not None
     est.fechar()
+
+
+def test_relatorios_plantao_janelas_e_path_traversal(tmp_path):
+    from datetime import datetime
+    import pytest
+    from noc.consulta import FUSO
+    from noc.relatorios import calcular_janela_plantao, validar_caminho_relatorio
+
+    ref = datetime(2026, 12, 3, 14, 15, 0, tzinfo=FUSO)
+    ini_n, fim_n, tit_n = calcular_janela_plantao("noturno", "2026-12-03", agora=ref)
+    assert tit_n == "Plantão noturno"
+    assert ini_n.strftime("%Y-%m-%d %H:%M:%S") == "2026-12-02 18:00:00"
+    assert fim_n.strftime("%Y-%m-%d %H:%M:%S") == "2026-12-03 07:59:59"
+
+    ini_d, fim_d, tit_d = calcular_janela_plantao("diurno", "2026-12-03", agora=ref)
+    assert tit_d == "Plantão diurno"
+    assert ini_d.strftime("%Y-%m-%d %H:%M:%S") == "2026-12-03 08:00:00"
+    assert fim_d == ref  # limitado a agora pois o plantão diurno ainda está em andamento
+
+    with pytest.raises(ValueError, match="ainda não iniciou"):
+        calcular_janela_plantao("diurno", "2026-12-05", agora=ref)
+
+    for invalido in ("../.env", "..\\segredo.md", "sub/rel.md", "arquivo.txt", ""):
+        with pytest.raises(ValueError):
+            validar_caminho_relatorio(invalido, tmp_path)
+
+
+def test_painel_relatorios_plantao_gerar_listar_download_imprimir_excluir(tmp_path, monkeypatch):
+    from datetime import datetime
+    import server.painel as painel
+    from noc.consulta import Evento, FUSO
+
+    monkeypatch.setattr(painel, "PASTA_RELATORIOS", tmp_path)
+
+    ts_ev = int(datetime(2026, 12, 3, 9, 30, 0, tzinfo=FUSO).timestamp())
+    fake_eventos = [
+        Evento(
+            eventid="1001",
+            objectid="5001",
+            clock=ts_ev,
+            problema_ativo=True,
+            severidade=4,
+            host="LAB-CORE-PE01",
+            host_tecnico="LAB-CORE-PE01",
+            problema="Interface Eth-Trunk1 | Uplink: Link down",
+            tags={"backbone": "1"},
+        ),
+        Evento(
+            eventid="1002",
+            objectid="5002",
+            clock=ts_ev + 60,
+            problema_ativo=True,
+            severidade=3,
+            host="LAB-OLT01",
+            host_tecnico="LAB-OLT01",
+            problema="Cliente: cli_teste -> Esta down : -80",
+            tags={},
+        ),
+    ]
+
+    fake_zbx = MagicMock()
+    client = TestClient(painel.app)
+
+    with patch("clients.zabbix.ZabbixClient", return_value=fake_zbx):
+        with patch("noc.relatorios.buscar_historico", return_value=(fake_eventos, [])):
+            resp_gen = client.post(
+                "/api/relatorios/gerar",
+                json={"tipo": "diurno", "data": "2026-12-03", "escopo": "infra", "severidade_min": 2},
+            )
+    assert resp_gen.status_code == 201
+    criado = resp_gen.json()
+    arquivo = criado["arquivo"]
+    assert arquivo.startswith("plantao_diurno_")
+    assert arquivo.endswith("_infra.md")
+    assert criado["estatisticas"]["infra"] == 1
+    assert criado["estatisticas"]["clientes"] == 0
+
+    # Listagem
+    lista = client.get("/api/relatorios").json()
+    assert lista["ok"] is True
+    assert any(r["arquivo"] == arquivo for r in lista["relatorios"])
+
+    # Leitura
+    lido = client.get(f"/api/relatorios/{arquivo}").json()
+    assert "LAB-CORE-PE01" in lido["conteudo_md"]
+    assert "cli_teste" not in lido["conteudo_md"]
+
+    # Download .md
+    dl = client.get(f"/api/relatorios/{arquivo}/download")
+    assert dl.status_code == 200
+    assert "attachment" in dl.headers.get("content-disposition", "")
+    assert "LAB-CORE-PE01" in dl.text
+
+    # Impressão / PDF
+    imp = client.get(f"/api/relatorios/{arquivo}/imprimir?auto=1")
+    assert imp.status_code == 200
+    assert "text/html" in imp.headers.get("content-type", "")
+    assert "@media print" in imp.text
+    assert "window.print()" in imp.text
+    assert "LAB-CORE-PE01" in imp.text
+    assert "Interface Eth-Trunk1 | Uplink: Link down" in imp.text
+
+    # Bloqueio de arquivo inválido
+    assert client.get("/api/relatorios/invalido.txt").status_code == 400
+
+    # Exclusão
+    assert client.delete(f"/api/relatorios/{arquivo}").status_code == 200
+    assert client.get(f"/api/relatorios/{arquivo}").status_code == 404

@@ -15,12 +15,13 @@ import json
 import os
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -37,10 +38,20 @@ from noc.agente_investigacao import (  # noqa: E402
     resolver_modelo,
 )
 from noc.chat_store import ChatStore  # noqa: E402
+from noc.consulta import FUSO  # noqa: E402
 from noc.custos import calcular_custo_tokens, resumo_consumo  # noqa: E402
 from noc.ferramentas_noc import executar_ferramenta  # noqa: E402
+from noc.relatorios import (  # noqa: E402
+    PASTA_RELATORIOS_PADRAO,
+    excluir_relatorio,
+    gerar_relatorio_plantao,
+    ler_relatorio,
+    listar_relatorios,
+    renderizar_html_impressao,
+)
 
 PASTA_ESTATICOS = Path(__file__).resolve().parent / "static" / "painel"
+PASTA_RELATORIOS = PASTA_RELATORIOS_PADRAO
 store = ChatStore()
 
 app = FastAPI(
@@ -71,6 +82,14 @@ class AtualizarConversaReq(BaseModel):
 class NovaMensagemReq(BaseModel):
     conteudo: str = Field(..., min_length=1, max_length=32000)
     modelo: str | None = Field(default=None, max_length=60)
+
+
+class GerarRelatorioReq(BaseModel):
+    tipo: str = Field(default="noturno", pattern="^(noturno|diurno)$")
+    data: str | None = Field(default=None, max_length=20)
+    escopo: str = Field(default="infra", pattern="^(infra|todos|clientes)$")
+    severidade_min: int = Field(default=2, ge=0, le=5)
+    termo: str = Field(default="", max_length=120)
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +350,95 @@ async def rapido_hosts(busca: str = Query(default="OLT", max_length=80)) -> JSON
 @app.get("/api/rapido/consumo")
 async def rapido_consumo() -> dict[str, Any]:
     return await asyncio.to_thread(resumo_consumo, chat_db_path=store.caminho)
+
+
+# ---------------------------------------------------------------------------
+# Relatórios de Plantão (0 tokens de IA — Zabbix histórico + .md / PDF)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/relatorios")
+async def api_listar_relatorios(limite: int = Query(default=60, ge=1, le=200)) -> dict[str, Any]:
+    itens = await asyncio.to_thread(listar_relatorios, PASTA_RELATORIOS, limite)
+    agora = datetime.now(FUSO)
+    return {
+        "ok": True,
+        "hoje_iso": agora.strftime("%Y-%m-%d"),
+        "tipo_sugerido": "noturno" if agora.hour < 14 else "diurno",
+        "relatorios": itens,
+    }
+
+
+@app.post("/api/relatorios/gerar", status_code=201)
+async def api_gerar_relatorio(req: GerarRelatorioReq) -> dict[str, Any]:
+    termos = [p for p in req.termo.strip().split() if p] if req.termo.strip() else []
+    try:
+        return await asyncio.to_thread(
+            gerar_relatorio_plantao,
+            tipo=req.tipo,
+            data_ref=req.data,
+            escopo=req.escopo,
+            severidade_min=req.severidade_min,
+            termos=termos,
+            pasta=PASTA_RELATORIOS,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502,
+            detail=f"Falha ao gerar relatório no Zabbix ({type(exc).__name__}): {str(exc)[:180]}",
+        ) from None
+
+
+@app.get("/api/relatorios/{arquivo}")
+async def api_ler_relatorio(arquivo: str) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(ler_relatorio, arquivo, PASTA_RELATORIOS)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Relatório não encontrado.") from None
+
+
+@app.get("/api/relatorios/{arquivo}/download")
+async def api_baixar_relatorio(arquivo: str) -> Response:
+    try:
+        dados = await asyncio.to_thread(ler_relatorio, arquivo, PASTA_RELATORIOS)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Relatório não encontrado.") from None
+    return Response(
+        content=dados["conteudo_md"].encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{dados["arquivo"]}"'},
+    )
+
+
+@app.get("/api/relatorios/{arquivo}/imprimir")
+async def api_imprimir_relatorio(
+    arquivo: str,
+    auto: bool = Query(default=False),
+) -> HTMLResponse:
+    try:
+        dados = await asyncio.to_thread(ler_relatorio, arquivo, PASTA_RELATORIOS)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Relatório não encontrado.") from None
+    html_doc = renderizar_html_impressao(dados, auto_print=auto)
+    return HTMLResponse(content=html_doc)
+
+
+@app.delete("/api/relatorios/{arquivo}")
+async def api_excluir_relatorio(arquivo: str) -> dict[str, Any]:
+    try:
+        apagou = await asyncio.to_thread(excluir_relatorio, arquivo, PASTA_RELATORIOS)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not apagou:
+        raise HTTPException(status_code=404, detail="Relatório não encontrado.")
+    return {"ok": True, "arquivo": arquivo}
 
 
 if __name__ == "__main__":
