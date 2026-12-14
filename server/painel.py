@@ -352,6 +352,56 @@ async def rapido_consumo() -> dict[str, Any]:
     return await asyncio.to_thread(resumo_consumo, chat_db_path=store.caminho)
 
 
+@app.get("/api/rapido/flow")
+async def rapido_flow(
+    modo: str = Query(default="resumo", pattern="^(resumo|anomalias|eventos|ao_vivo|top|bgp|exporters)$"),
+    termo: str = Query(default="", max_length=100),
+    somente_ativos: bool = Query(default=False),
+) -> JSONResponse:
+    args: dict[str, Any] = {"modo": modo, "limite": 30}
+    if termo.strip():
+        args["termo"] = termo.strip()
+    if modo in {"anomalias", "eventos"}:
+        args["somente_ativos"] = True if (modo == "anomalias" and not termo.strip() and not somente_ativos) else somente_ativos
+    return await asyncio.to_thread(_executar_rapido_json, "ravicor_flow", args)
+
+
+@app.get("/api/rapido/ravicor-olts")
+async def rapido_ravicor_olts(
+    modo: str = Query(default="resumo", pattern="^(resumo|olt|onts_down|sinal_baixo)$"),
+    olt: str = Query(default="", max_length=100),
+) -> JSONResponse:
+    args: dict[str, Any] = {"modo": modo, "limite": 40}
+    if olt.strip():
+        args["olt"] = olt.strip()
+    return await asyncio.to_thread(_executar_rapido_json, "ravicor_olts", args)
+
+
+@app.get("/api/rapido/ravicor-rede")
+async def rapido_ravicor_rede(
+    modo: str = Query(default="bras", pattern="^(bras|rbl|dns|alertas|servicos)$"),
+    termo: str = Query(default="", max_length=100),
+) -> JSONResponse:
+    if modo == "bras":
+        return await asyncio.to_thread(
+            _executar_rapido_json,
+            "ravicor_concentradoras",
+            {"modo": "resumo"},
+        )
+    if modo == "rbl":
+        t = termo.strip()
+        args_rbl: dict[str, Any] = {"modo": "ipdocs_rbl", "limite": 45, "somente_rbl": True}
+        if t and "." in t and t.replace(".", "").isdigit():
+            args_rbl["ip"] = t
+        elif t:
+            args_rbl["termo"] = t
+        return await asyncio.to_thread(_executar_rapido_json, "ravicor_infra_servicos", args_rbl)
+    args_infra: dict[str, Any] = {"modo": modo, "limite": 35}
+    if termo.strip():
+        args_infra["termo"] = termo.strip()
+    return await asyncio.to_thread(_executar_rapido_json, "ravicor_infra_servicos", args_infra)
+
+
 # ---------------------------------------------------------------------------
 # Relatórios de Plantão (0 tokens de IA — Zabbix histórico + .md / PDF)
 # ---------------------------------------------------------------------------

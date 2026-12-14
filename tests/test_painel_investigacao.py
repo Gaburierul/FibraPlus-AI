@@ -1031,3 +1031,32 @@ def test_ravicor_infra_servicos_alertas_ipdocs_dns_e_servicos():
 
         ok4, raw4, _ = executar_ferramenta("ravicor_infra_servicos", {"modo": "servicos", "termo": "pix"})
         assert ok4 is True and json.loads(raw4)["servicos"][0]["slug"] == "pix"
+
+
+def test_painel_rotas_rapidas_flow_e_ravicor(monkeypatch):
+    import server.painel as painel
+
+    chamadas = []
+
+    def falso_exec(nome, args):
+        chamadas.append((nome, args))
+        return True, json.dumps({"ok": True, "tool": nome, "args": args}), "ok"
+
+    monkeypatch.setattr(painel, "executar_ferramenta", falso_exec)
+    client = TestClient(painel.app)
+
+    r1 = client.get("/api/rapido/flow?modo=ao_vivo&termo=EDGE")
+    assert r1.status_code == 200 and r1.json()["tool"] == "ravicor_flow"
+
+    r2 = client.get("/api/rapido/ravicor-olts?modo=sinal_baixo&olt=LAB")
+    assert r2.status_code == 200 and r2.json()["tool"] == "ravicor_olts"
+
+    r3 = client.get("/api/rapido/ravicor-rede?modo=bras")
+    assert r3.status_code == 200 and r3.json()["tool"] == "ravicor_concentradoras"
+
+    r4 = client.get("/api/rapido/ravicor-rede?modo=rbl&termo=203.0.113.5")
+    assert r4.status_code == 200 and r4.json()["tool"] == "ravicor_infra_servicos"
+    assert r4.json()["args"]["ip"] == "203.0.113.5"
+
+    # Modo inválido rejeitado pelo FastAPI (422)
+    assert client.get("/api/rapido/flow?modo=mitigate").status_code == 422

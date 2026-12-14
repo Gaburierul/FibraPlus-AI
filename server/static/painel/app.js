@@ -735,7 +735,66 @@
     });
     fecharSidebarMobile();
 
-    if (modo === "plantao") {
+    if (modo === "flow") {
+      el.quickPanelTitle.textContent = "Ravicor Flow & Anti-DDoS (Sem IA)";
+      el.quickPanelSub.textContent = "Tráfego agregado ao vivo, anomalias de baseline, eventos DDoS, mitigações e top ASNs.";
+      el.quickPanelControls.innerHTML = `
+        <div class="quick-subtabs" id="q-flow-tabs">
+          <button class="filter-pill active" data-fmodo="resumo" type="button">Visão Geral</button>
+          <button class="filter-pill" data-fmodo="ao_vivo" type="button">Ao Vivo (Interfaces)</button>
+          <button class="filter-pill" data-fmodo="eventos" type="button">Eventos DDoS</button>
+          <button class="filter-pill" data-fmodo="top" type="button">Top ASNs</button>
+          <button class="filter-pill" data-fmodo="bgp" type="button">Peers BGP</button>
+        </div>
+        <input class="quick-input" id="q-flow-termo" placeholder="Filtrar interface, exporter, vetor ou IP (opcional)..." />
+        <button class="btn-primary btn-sm" id="q-flow-go" type="button">Atualizar</button>`;
+      let flowModo = "resumo";
+      const rodarFlow = () => executarQuickFlow(flowModo);
+      el.quickPanelControls.querySelectorAll("[data-fmodo]").forEach((btn) => {
+        btn.onclick = () => {
+          flowModo = btn.dataset.fmodo;
+          el.quickPanelControls.querySelectorAll("[data-fmodo]").forEach((b) =>
+            b.classList.toggle("active", b.dataset.fmodo === flowModo)
+          );
+          rodarFlow();
+        };
+      });
+      document.getElementById("q-flow-go").onclick = rodarFlow;
+      document.getElementById("q-flow-termo").onkeydown = (e) => {
+        if (e.key === "Enter") rodarFlow();
+      };
+      rodarFlow();
+    } else if (modo === "ravicor") {
+      el.quickPanelTitle.textContent = "Ravicor NOC — OLTs, BRAS, RBL, DNS e Alertas (Sem IA)";
+      el.quickPanelSub.textContent = "Consulta direta somente leitura nos módulos ativos do Ravicor v7.2.";
+      el.quickPanelControls.innerHTML = `
+        <div class="quick-subtabs" id="q-ravi-tabs">
+          <button class="filter-pill active" data-rmodo="olts" type="button">OLTs &amp; Incidentes</button>
+          <button class="filter-pill" data-rmodo="sinal_baixo" type="button">Sinal Baixo (RX)</button>
+          <button class="filter-pill" data-rmodo="bras" type="button">BRAS / PPPoE</button>
+          <button class="filter-pill" data-rmodo="rbl" type="button">IPs em RBL</button>
+          <button class="filter-pill" data-rmodo="dns" type="button">DNS</button>
+          <button class="filter-pill" data-rmodo="alertas" type="button">Alertas Sensores</button>
+        </div>
+        <input class="quick-input" id="q-ravi-termo" placeholder="Filtrar OLT, IP público, domínio ou dispositivo..." />
+        <button class="btn-primary btn-sm" id="q-ravi-go" type="button">Atualizar</button>`;
+      let raviModo = "olts";
+      const rodarRavi = () => executarQuickRavicor(raviModo);
+      el.quickPanelControls.querySelectorAll("[data-rmodo]").forEach((btn) => {
+        btn.onclick = () => {
+          raviModo = btn.dataset.rmodo;
+          el.quickPanelControls.querySelectorAll("[data-rmodo]").forEach((b) =>
+            b.classList.toggle("active", b.dataset.rmodo === raviModo)
+          );
+          rodarRavi();
+        };
+      });
+      document.getElementById("q-ravi-go").onclick = rodarRavi;
+      document.getElementById("q-ravi-termo").onkeydown = (e) => {
+        if (e.key === "Enter") rodarRavi();
+      };
+      rodarRavi();
+    } else if (modo === "plantao") {
       el.quickPanelTitle.textContent = "Relatórios de Plantão (Sem IA)";
       el.quickPanelSub.textContent = "Passagem de turno 08h–18h (Diurno) e 18h–08h (Noturno) direto do Zabbix, com download em .md e PDF.";
       el.quickPanelControls.innerHTML = `
@@ -1143,6 +1202,367 @@
             <tbody>${diarioRows}</tbody>
           </table>
         </div>`;
+    } catch (err) {
+      el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
+    }
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Consultas Rápidas Ravicor Flow & NOC (0 tokens de IA)                  */
+  /* ---------------------------------------------------------------------- */
+
+  async function executarQuickFlow(modo = "resumo") {
+    const termo = (document.getElementById("q-flow-termo")?.value || "").trim();
+    el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consultando Ravicor Flow (${esc(modo)})...</div>`;
+    try {
+      const resp = await fetch(
+        `/api/rapido/flow?modo=${encodeURIComponent(modo)}&termo=${encodeURIComponent(termo)}`
+      );
+      const d = await resp.json();
+      if (!d.ok) throw new Error(d.erro || "Falha ao consultar Ravicor Flow");
+
+      state.quickPromptContext = `Analise o estado atual do Ravicor Flow (modo=${modo}${termo ? `, filtro=${termo}` : ""}), correlacione anomalias/eventos DDoS com interfaces do Zabbix e indique se há impacto real na borda.`;
+
+      if (modo === "ao_vivo") {
+        const blocos = (d.exporters || [])
+          .map((exp) => {
+            const rows = (exp.top_interfaces || [])
+              .map(
+                (it) => `<tr>
+                  <td class="mono">${esc(it.nome)}</td>
+                  <td class="mono">${esc(it.in)}</td>
+                  <td class="mono">${esc(it.out)}</td>
+                  <td class="mono">${esc(it.in_pps)} / ${esc(it.out_pps)}</td>
+                </tr>`
+              )
+              .join("");
+            return `
+              <h4 style="margin:12px 0 6px;font-size:13px;">${esc(exp.nome)} <span class="badge badge-neutral">IN ${esc(exp.total_in)} · OUT ${esc(exp.total_out)}</span></h4>
+              <div class="table-wrap"><table class="noc-table">
+                <thead><tr><th>Interface</th><th>IN</th><th>OUT</th><th>PPS (IN/OUT)</th></tr></thead>
+                <tbody>${rows || '<tr><td colspan="4">Sem interfaces para o filtro.</td></tr>'}</tbody>
+              </table></div>`;
+          })
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Coletor</span><span class="kpi-val" style="font-size:14px;">${d.coletor_online ? '<span class="badge badge-ok">Online</span>' : '<span class="badge badge-danger">Offline</span>'}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Tráfego IN</span><span class="kpi-val">${esc(d.total_in || "-")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Tráfego OUT</span><span class="kpi-val">${esc(d.total_out || "-")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Flows/s</span><span class="kpi-val">${esc(d.flows_por_seg ?? "-")}</span></div>
+          </div>${blocos || "<p>Nenhum exporter encontrado.</p>"}`;
+        return;
+      }
+
+      if (modo === "eventos") {
+        const rows = (d.eventos || [])
+          .map((e) => {
+            const stCls = String(e.status || "").toLowerCase() === "resolvido" ? "badge-ok" : "badge-danger";
+            return `<tr>
+              <td class="mono">${esc(e.inicio || "-")}</td>
+              <td><strong>${esc(e.vetor || "-")}</strong> (${esc(e.proto || "-")})</td>
+              <td class="mono">${esc(e.src_ip || "-")} → ${esc(e.dst_ip || "-")}${e.dst_porta ? `:${esc(e.dst_porta)}` : ""}</td>
+              <td class="mono">${esc(e.pico_bps)} · ${esc(e.pico_pps)}</td>
+              <td><span class="badge ${stCls}">${esc(e.status || "-")}</span>${e.mitigado ? ' <span class="badge badge-warn">Mitigado</span>' : ""}</td>
+            </tr>`;
+          })
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Eventos DDoS listados</span><span class="kpi-val">${esc(d.total_encontrados ?? 0)}</span></div>
+          </div>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Início</th><th>Vetor</th><th>Origem → Destino</th><th>Pico</th><th>Status</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5">Nenhum evento DDoS encontrado.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      if (modo === "top") {
+        const topObj = d.top || {};
+        const cats = Object.entries(topObj).filter(([, arr]) => Array.isArray(arr) && arr.length);
+        const htmlCats = cats
+          .slice(0, 4)
+          .map(([cat, arr]) => {
+            const rows = arr
+              .slice(0, 8)
+              .map(
+                (it) => `<tr><td>${esc(it.valor)}</td><td class="mono">${esc(it.volume)}</td><td class="mono">${Number(it.pacotes || 0).toLocaleString("pt-BR")}</td></tr>`
+              )
+              .join("");
+            return `<h4 style="margin:12px 0 6px;font-size:13px;text-transform:uppercase;">Top ${esc(cat)}</h4>
+              <div class="table-wrap"><table class="noc-table">
+                <thead><tr><th>Item</th><th>Volume</th><th>Pacotes</th></tr></thead>
+                <tbody>${rows}</tbody>
+              </table></div>`;
+          })
+          .join("");
+        el.quickPanelBody.innerHTML = htmlCats || `<p style="color:var(--text-muted);">Aguardando próximo snapshot do coletor Flow (clique em Atualizar em 2 segundos).</p>`;
+        return;
+      }
+
+      if (modo === "bgp") {
+        const peers = d.route_peers || [];
+        const rows = peers
+          .map(
+            (p) => `<tr>
+              <td>${esc(p.nome)}</td>
+              <td class="mono">${esc(p.neighbor_ip)}</td>
+              <td class="mono">AS${esc(p.peer_asn)} (${esc(p.relacao)})</td>
+              <td class="mono">${Number(p.prefixos_v4 || 0).toLocaleString("pt-BR")} v4 / ${Number(p.prefixos_v6 || 0).toLocaleString("pt-BR")} v6</td>
+              <td>${p.status === 1 ? '<span class="badge badge-ok">Ativo</span>' : '<span class="badge badge-danger">Down</span>'}</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Roteador</th><th>Neighbor</th><th>ASN / Tipo</th><th>Prefixos</th><th>Status</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5">Nenhum peer BGP configurado no Flow.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      // Visão Geral ("resumo")
+      const anomsRows = (d.anomalias_ativas || [])
+        .map(
+          (a) => `<tr>
+            <td>${esc(a.alvo)}</td>
+            <td><span class="badge badge-neutral">${esc(a.direcao || "-")}</span></td>
+            <td class="mono">${esc(a.baseline)} → <strong>${esc(a.atual)}</strong></td>
+            <td class="mono">${esc(a.sigma)}σ</td>
+            <td><span class="badge ${a.severidade === "critical" ? "badge-danger" : "badge-warn"}">${esc(a.severidade)}</span></td>
+            <td class="mono">${esc(a.inicio || "-")}</td>
+          </tr>`
+        )
+        .join("");
+
+      const evsRows = (d.ultimos_eventos_ddos || [])
+        .map(
+          (e) => `<tr>
+            <td class="mono">${esc(e.inicio || "-")}</td>
+            <td><strong>${esc(e.vetor)}</strong> (${esc(e.proto)})</td>
+            <td class="mono">${esc(e.dst_ip || "-")}${e.dst_porta ? `:${esc(e.dst_porta)}` : ""}</td>
+            <td class="mono">${esc(e.pico_bps)} · ${esc(e.pico_pps)}</td>
+            <td><span class="badge ${String(e.status || "").toLowerCase() === "resolvido" ? "badge-ok" : "badge-danger"}">${esc(e.status)}</span></td>
+          </tr>`
+        )
+        .join("");
+
+      el.quickPanelBody.innerHTML = `
+        <div class="kpi-row">
+          <div class="kpi-card"><span class="kpi-label">Tráfego IN / OUT</span><span class="kpi-val" style="font-size:15px;">${esc(d.trafego_in)} / ${esc(d.trafego_out)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Exporters</span><span class="kpi-val">${esc(d.exporters_ativos)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Anomalias ativas</span><span class="kpi-val" style="color:${d.anomalias_ativas_total ? "var(--warn)" : "var(--ok)"};">${esc(d.anomalias_ativas_total)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">DDoS ativos</span><span class="kpi-val" style="color:${d.eventos_ddos_ativos ? "var(--danger)" : "var(--ok)"};">${esc(d.eventos_ddos_ativos)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Mitigações</span><span class="kpi-val">${esc(d.mitigacoes_ativas)}</span></div>
+        </div>
+        <h4 style="margin:8px 0 6px;font-size:13px;">Anomalias de tráfego ativas</h4>
+        <div class="table-wrap"><table class="noc-table">
+          <thead><tr><th>Interface / Alvo</th><th>Dir.</th><th>Baseline → Atual</th><th>Sigma</th><th>Sev.</th><th>Início</th></tr></thead>
+          <tbody>${anomsRows || '<tr><td colspan="6" style="color:var(--ok);font-weight:600;">Nenhuma anomalia ativa no momento.</td></tr>'}</tbody>
+        </table></div>
+        <h4 style="margin:12px 0 6px;font-size:13px;">Últimos eventos DDoS detectados</h4>
+        <div class="table-wrap"><table class="noc-table">
+          <thead><tr><th>Início</th><th>Vetor</th><th>Destino</th><th>Pico</th><th>Status</th></tr></thead>
+          <tbody>${evsRows || '<tr><td colspan="5">Nenhum evento recente.</td></tr>'}</tbody>
+        </table></div>`;
+    } catch (err) {
+      el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function executarQuickRavicor(modo = "olts") {
+    const termo = (document.getElementById("q-ravi-termo")?.value || "").trim();
+    el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consultando Ravicor (${esc(modo)})...</div>`;
+    try {
+      let url;
+      if (modo === "olts") {
+        url = `/api/rapido/ravicor-olts?modo=resumo&olt=${encodeURIComponent(termo)}`;
+      } else if (modo === "sinal_baixo") {
+        url = `/api/rapido/ravicor-olts?modo=sinal_baixo&olt=${encodeURIComponent(termo)}`;
+      } else {
+        url = `/api/rapido/ravicor-rede?modo=${encodeURIComponent(modo)}&termo=${encodeURIComponent(termo)}`;
+      }
+      const resp = await fetch(url);
+      const d = await resp.json();
+      if (!d.ok) throw new Error(d.erro || "Falha ao consultar Ravicor");
+
+      state.quickPromptContext = `Analise os dados do Ravicor (aba=${modo}${termo ? `, filtro=${termo}` : ""}) e destaque os principais pontos de atenção operacional para o NOC.`;
+
+      if (modo === "olts") {
+        const foraRows = (d.olts_fora || [])
+          .map(
+            (o) => `<tr><td class="mono">${esc(o.olt_name)}</td><td><span class="badge badge-danger">${esc(o.reason)}</span></td><td class="mono">${esc(o.last_collection)}</td></tr>`
+          )
+          .join("");
+        const incRows = (d.incidentes_pon || [])
+          .map(
+            (i) => `<tr>
+              <td class="mono">${esc(i.olt)}</td>
+              <td class="mono">PON ${esc(i.pon)}</td>
+              <td><span class="badge badge-warn">${esc(i.causa)}</span></td>
+              <td class="mono">${esc(i.onts_afetadas)}/${esc(i.onts_total_pon)}</td>
+              <td class="mono">${esc(i.detectado_em || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">OLTs monitoradas</span><span class="kpi-val">${esc(d.total_olts)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">OLTs fora coleta</span><span class="kpi-val" style="color:${(d.olts_fora || []).length ? "var(--danger)" : "var(--ok)"};">${esc((d.olts_fora || []).length)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Incidentes PON</span><span class="kpi-val" style="color:${d.total_incidentes_pon ? "var(--warn)" : "var(--ok)"};">${esc(d.total_incidentes_pon)}</span></div>
+          </div>
+          ${foraRows ? `<h4 style="margin:8px 0 6px;font-size:13px;">OLTs fora de coleta</h4><div class="table-wrap"><table class="noc-table"><thead><tr><th>OLT</th><th>Motivo</th><th>Última coleta</th></tr></thead><tbody>${foraRows}</tbody></table></div>` : ""}
+          <h4 style="margin:10px 0 6px;font-size:13px;">Incidentes de PON ativos no Ravicor</h4>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>OLT</th><th>PON</th><th>Causa</th><th>Afetadas</th><th>Detectado em</th></tr></thead>
+            <tbody>${incRows || '<tr><td colspan="5" style="color:var(--ok);font-weight:600;">Nenhum incidente de PON ativo.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      if (modo === "sinal_baixo") {
+        const rows = (d.onts || [])
+          .map(
+            (o) => `<tr>
+              <td class="mono">${esc(o.olt)}</td>
+              <td class="mono">${esc(o.pon)}/${esc(o.ont)}</td>
+              <td class="mono">${esc(o.serial || "-")}</td>
+              <td>${esc(o.login_ou_desc || "-")}</td>
+              <td class="mono"><span class="badge badge-danger">${esc(o.rx_ont_dbm)} dBm</span></td>
+              <td class="mono">${esc(o.rx_olt_dbm)} dBm</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">ONTs sinal baixo (rede)</span><span class="kpi-val">${esc(d.total_geral_servidor)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">No filtro atual</span><span class="kpi-val">${esc(d.total_filtrado)}</span></div>
+          </div>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>OLT</th><th>PON/ONT</th><th>Serial</th><th>Descrição / Login</th><th>RX ONT</th><th>RX OLT</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="6">Nenhuma ONT em sinal baixo para o filtro.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      if (modo === "bras") {
+        const topMap = {};
+        (d.top_concentradoras || []).forEach((t) => (topMap[t.id] = t.usuarios_online));
+        const rows = (d.concentradoras || [])
+          .map(
+            (c) => `<tr>
+              <td class="mono"><strong>${esc(c.nome)}</strong></td>
+              <td class="mono">${esc(c.ip)}</td>
+              <td><span class="badge badge-ok">${esc(c.status)}</span></td>
+              <td class="mono">${Number(topMap[c.id] ?? 0).toLocaleString("pt-BR")}</td>
+              <td class="mono">${esc(c.ultima_sincronizacao || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">BRAS ativas</span><span class="kpi-val">${esc(d.total_concentradoras)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">PPPoE Online</span><span class="kpi-val" style="color:var(--ok);">${Number(d.usuarios_online || 0).toLocaleString("pt-BR")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">PPPoE Offline</span><span class="kpi-val" style="color:var(--warn);">${Number(d.usuarios_offline || 0).toLocaleString("pt-BR")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Total PPPoE</span><span class="kpi-val">${Number(d.total_usuarios_pppoe || 0).toLocaleString("pt-BR")}</span></div>
+          </div>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Concentradora</th><th>IP</th><th>Status</th><th>Online</th><th>Última sincronização</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      if (modo === "rbl") {
+        const bRows = (d.blocos || [])
+          .map(
+            (b) => `<tr>
+              <td><strong>${esc(b.nome)}</strong></td>
+              <td class="mono">${esc(b.cidr)}</td>
+              <td class="mono">${esc(b.ips_usados)} / ${esc(b.total_ips)} (${esc(b.ocupacao_pct)}%)</td>
+              <td class="mono">${esc(b.ultima_verificacao || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        const iRows = (d.ips || [])
+          .map(
+            (ip) => `<tr>
+              <td class="mono">${esc(ip.ip)}</td>
+              <td>${esc(ip.bloco)}</td>
+              <td>${ip.em_rbl ? '<span class="badge badge-danger">Em RBL</span>' : '<span class="badge badge-ok">Limpo</span>'}</td>
+              <td>${esc(ip.status || "-")} · ${esc(ip.criticidade || "-")}</td>
+              <td>${esc(ip.hostname || ip.uso || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Blocos CIDR</span><span class="kpi-val">${esc(d.total_blocos)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">IPs em RBL (total)</span><span class="kpi-val" style="color:${d.total_ips_em_rbl_servidor ? "var(--danger)" : "var(--ok)"};">${esc(d.total_ips_em_rbl_servidor)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">No filtro</span><span class="kpi-val">${esc(d.total_filtrado)}</span></div>
+          </div>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Bloco</th><th>CIDR</th><th>Ocupação</th><th>Última verificação</th></tr></thead>
+            <tbody>${bRows}</tbody>
+          </table></div>
+          <h4 style="margin:10px 0 6px;font-size:13px;">IPs listados em RBL / filtro</h4>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>IP</th><th>Bloco</th><th>RBL</th><th>Status / Crit.</th><th>Hostname / Uso</th></tr></thead>
+            <tbody>${iRows || '<tr><td colspan="5">Nenhum IP encontrado para este filtro.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      if (modo === "dns") {
+        const st = d.recursivo_status || {};
+        const met = d.recursivo_metricas || {};
+        const domRows = (d.dominios_autoritativos || [])
+          .map(
+            (dom) => `<tr>
+              <td class="mono"><strong>${esc(dom.dominio)}</strong></td>
+              <td>${dom.dnssec ? '<span class="badge badge-ok">Ativo</span>' : '<span class="badge badge-neutral">Inativo</span>'}</td>
+              <td class="mono">${esc(dom.total_registros)} registros</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Unbound Recursivo</span><span class="kpi-val" style="font-size:14px;">${st.unbound_active ? '<span class="badge badge-ok">Online</span>' : '<span class="badge badge-danger">Parado</span>'}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Consultas / seg</span><span class="kpi-val">${esc(met.queries_per_second ?? "-")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Cache Hit</span><span class="kpi-val">${esc(met.cache_hit_ratio ?? "-")}%</span></div>
+          </div>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Domínio Autoritativo</th><th>DNSSEC</th><th>Registros</th></tr></thead>
+            <tbody>${domRows || '<tr><td colspan="3">Nenhum domínio autoritativo listado.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      // Alertas de sensores ("alertas")
+      const sc = d.contagem_sensores || {};
+      const aRows = (d.alertas || [])
+        .map(
+          (a) => `<tr>
+            <td class="mono">${esc(a.data || "-")}</td>
+            <td class="mono">${esc(a.dispositivo)} (${esc(a.ip || "-")})</td>
+            <td>${esc(a.sensor)}</td>
+            <td><span class="badge ${a.tipo === "Offline" ? "badge-danger" : "badge-warn"}">${esc(a.tipo)}</span></td>
+            <td>${esc((a.mensagens || []).join("; ") || a.tag || "-")}</td>
+          </tr>`
+        )
+        .join("");
+      el.quickPanelBody.innerHTML = `
+        <div class="kpi-row">
+          <div class="kpi-card"><span class="kpi-label">Dispositivos</span><span class="kpi-val">${esc(d.total_dispositivos)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Sensores OK</span><span class="kpi-val" style="color:var(--ok);">${esc(sc.ok ?? 0)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Críticos / Offline</span><span class="kpi-val" style="color:var(--danger);">${esc((sc.critical || 0) + (sc.offline || 0))}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Alertas ativos</span><span class="kpi-val">${esc(d.total_alertas_ativos)}</span></div>
+        </div>
+        <div class="table-wrap"><table class="noc-table">
+          <thead><tr><th>Data</th><th>Dispositivo</th><th>Sensor</th><th>Tipo</th><th>Detalhe</th></tr></thead>
+          <tbody>${aRows || '<tr><td colspan="5">Nenhum alerta de sensor para este filtro.</td></tr>'}</tbody>
+        </table></div>`;
     } catch (err) {
       el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
     }

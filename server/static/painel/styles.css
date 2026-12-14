@@ -673,6 +673,18 @@ body {
   display: none;
 }
 
+.quick-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.quick-subtabs .filter-pill {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+}
+
 .quick-input,
 .quick-select {
   background: var(--surface);
