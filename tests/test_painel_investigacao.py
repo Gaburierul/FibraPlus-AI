@@ -802,3 +802,125 @@ def test_painel_relatorios_plantao_gerar_listar_download_imprimir_excluir(tmp_pa
     # Exclusão
     assert client.delete(f"/api/relatorios/{arquivo}").status_code == 200
     assert client.get(f"/api/relatorios/{arquivo}").status_code == 404
+
+
+def test_ravicor_olts_ferramenta_resumo_e_olt_sem_acento():
+    from noc.ferramentas_noc import executar_ferramenta
+
+    fake_ravi = MagicMock()
+    fake_ravi.__enter__.return_value = fake_ravi
+    fake_ravi.list_olts.return_value = [
+        {"id": 10, "name": "OLT CIDADE EXEMPLO", "ip": "198.51.100.10", "brand": "ZTE", "sync_date": "2026-12-14 10:00:00"}
+    ]
+    fake_ravi.olts_down.return_value = {"total": 0, "olts": []}
+    fake_ravi.olt_incidents.return_value = {
+        "total": 1,
+        "incidents": [{
+            "id": 99,
+            "olt_id": 10,
+            "olt_name": "OLT CIDADE EXEMPLO",
+            "slot": 1,
+            "pon": 4,
+            "cause": "power_off",
+            "status": "open",
+            "detected_at": "2026-12-14T08:00:00-04:00",
+            "resolved_at": None,
+            "onts_affected": 2,
+            "onts_total": 30,
+            "onts": [
+                {"ont": "1", "serial": "ZTEG00000001", "state": "power_off", "description": "cli_lab1"},
+                {"ont": "2", "serial": "ZTEG00000002", "state": "offline", "description": "cli_lab2"},
+            ],
+        }],
+    }
+    fake_ravi.olt_status_summary.return_value = {
+        "total_onts": 300,
+        "status_counts": {"online": 280, "offline": 10, "break": 5, "low-signal": 5},
+    }
+    fake_ravi.olt_low_signal.return_value = {
+        "total": 1,
+        "onts": [{
+            "olt_name": "OLT CIDADE EXEMPLO",
+            "slot": 1,
+            "pon": 4,
+            "ont": "3",
+            "ns": "ZTEG00000003",
+            "description": "cli_lab3",
+            "rx_ont": -29.5,
+            "tx_ont": 2.1,
+            "rx_olt": -28.0,
+            "distance": 4200,
+            "status": "low-signal",
+        }],
+    }
+
+    with patch("clients.ravicor.RavicorClient", return_value=fake_ravi):
+        ok1, raw1, res1 = executar_ferramenta("ravicor_olts", {"modo": "resumo"})
+        assert ok1 is True
+        d1 = json.loads(raw1)
+        assert d1["total_olts"] == 1
+        assert d1["incidentes_pon"][0]["estados_atuais"] == {"power_off": 1, "offline": 1}
+        assert "1 OLTs" in res1
+
+        ok2, raw2, _ = executar_ferramenta("ravicor_olts", {"modo": "olt", "olt": "Cidáde Exemplo"})
+        assert ok2 is True
+        d2 = json.loads(raw2)
+        assert d2["total_onts"] == 300
+        assert d2["contagem_status"]["break"] == 5
+
+        ok3, raw3, _ = executar_ferramenta("ravicor_olts", {"modo": "sinal_baixo", "olt": "Cidade Exemplo"})
+        assert ok3 is True
+        d3 = json.loads(raw3)
+        assert d3["total_filtrado"] == 1
+        assert d3["onts"][0]["rx_ont_dbm"] == -29.5
+
+
+def test_ravicor_flow_ferramenta_resumo_filtra_ativas_e_formata_bps():
+    from noc.ferramentas_noc import executar_ferramenta
+
+    fake_ravi = MagicMock()
+    fake_ravi.__enter__.return_value = fake_ravi
+    fake_ravi.flow_overview.return_value = {
+        "collector_online": True,
+        "collector_version": "1.5.7",
+        "snapshot_age_sec": 1,
+        "flows_per_sec": 3000,
+        "total_in_bps": 55_000_000_000,
+        "total_out_bps": 54_000_000_000,
+        "exporters_active": 5,
+        "exporters_total": 5,
+        "prefixes_monitored": 37,
+    }
+    fake_ravi.flow_anomalies.return_value = [
+        {
+            "id": 1, "tipo": "interface", "direcao": "out", "label": "LAB-EDGE01 · UPLINK",
+            "baseline_bps": 100_000_000, "atual_bps": 500_000_000, "sigma": 9.5,
+            "severidade": "warning", "status": "ativa", "inicio": "2026-12-14 10:00:00", "fim": None,
+        },
+        {
+            "id": 2, "tipo": "interface", "direcao": "in", "label": "LAB-EDGE01 · OLD",
+            "baseline_bps": 100_000_000, "atual_bps": 150_000_000, "sigma": 3.0,
+            "severidade": "info", "status": "resolvida", "inicio": "2026-12-13 10:00:00", "fim": "2026-12-13 10:15:00",
+        },
+    ]
+    fake_ravi.flow_events.return_value = [
+        {
+            "id": 50, "exportador_id": 1, "vetor": "udp_flood", "direcao": "entrada", "proto": "UDP",
+            "src_ip": "198.51.100.5", "dst_ip": "203.0.113.10", "dst_porta": 53,
+            "peak_bps": 1_200_000_000, "peak_pps": 300_000, "severidade": "critical",
+            "status": "resolvido", "mitigado": True, "inicio": "2026-12-14 09:00:00",
+        }
+    ]
+    fake_ravi.flow_mitigations.return_value = []
+
+    with patch("clients.ravicor.RavicorClient", return_value=fake_ravi):
+        ok, raw, resumo = executar_ferramenta("ravicor_flow", {"modo": "resumo"})
+        assert ok is True
+        d = json.loads(raw)
+        assert d["trafego_in"] == "55.00 Gbps"
+        # Só anomalias ativas no resumo (não mistura resolvida!)
+        assert d["anomalias_ativas_total"] == 1
+        assert d["anomalias_ativas"][0]["atual"] == "500.00 Mbps"
+        assert d["ultimos_eventos_ddos"][0]["pico_bps"] == "1.20 Gbps"
+        assert d["ultimos_eventos_ddos"][0]["pico_pps"] == "300.0 kpps"
+        assert "55.00 Gbps" in resumo

@@ -216,6 +216,8 @@ ROTULOS_FERRAMENTAS: dict[str, str] = {
     "ixc_clientes_fibra": "Cruzando ONUs/fibra por PON ou localidade no IXC",
     "ixc_chamados_recentes": "Consultando Ordens de Serviço no IXC",
     "ravicor_consultar": "Consultando equipamentos e OLTs no Ravicor",
+    "ravicor_olts": "Consultando OLTs, incidentes de PON e sinal óptico no Ravicor",
+    "ravicor_flow": "Analisando tráfego, anomalias e eventos Anti-DDoS no Ravicor Flow",
     "noc_saude_e_logs": "Verificando saúde do NOC e logs recentes do webhook",
 }
 
@@ -571,6 +573,96 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
                 "limite": {
                     "type": "integer",
                     "description": "Máximo de registros (padrão 25, máx 50).",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "ravicor_olts",
+        "description": (
+            "Consulta monitoramento GPON/OLT no Ravicor v7.2 (somente leitura): incidentes de PON ativos, "
+            "OLTs fora de coleta, resumo de ONTs por OLT (online/offline/break/low-signal), ONTs caídas, "
+            "ranking de ONTs com sinal óptico degradado (low_signal) e busca de ONT por serial/MAC/slot."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {
+                    "type": "string",
+                    "enum": ["resumo", "olt", "onts_down", "sinal_baixo", "buscar_ont"],
+                    "description": (
+                        "'resumo' (padrão: OLTs fora + incidentes de PON ativos + lista de OLTs), "
+                        "'olt' (saúde detalhada de uma OLT), 'onts_down' (ONTs desconectadas), "
+                        "'sinal_baixo' (ranking de RX degradado), 'buscar_ont' (por serial/MAC/slot)."
+                    ),
+                },
+                "olt": {
+                    "type": "string",
+                    "description": "Nome exato, trecho ou ID da OLT (aceita nome da cidade sem acento).",
+                },
+                "serial": {
+                    "type": "string",
+                    "description": "Número de série (ns) da ONT para modo='buscar_ont' (ex.: 'ZTEG...').",
+                },
+                "mac": {
+                    "type": "string",
+                    "description": "MAC da ONT para modo='buscar_ont'.",
+                },
+                "slot": {
+                    "type": "string",
+                    "description": "Slot da OLT para filtrar ou buscar ONTs.",
+                },
+                "pon": {
+                    "type": "string",
+                    "description": "Porta PON da OLT para filtrar ou buscar ONTs.",
+                },
+                "causa": {
+                    "type": "string",
+                    "description": "Opcional em modo='onts_down': filtra por causa (ex.: 'power_off', 'break', 'los').",
+                },
+                "threshold": {
+                    "type": "number",
+                    "description": "Opcional em modo='sinal_baixo': limiar de RX em dBm (ex.: -27).",
+                },
+                "limite": {
+                    "type": "integer",
+                    "description": "Máximo de registros retornados (padrão 25, máx 80).",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "ravicor_flow",
+        "description": (
+            "Consulta o módulo Flow & Anti-DDoS do Ravicor v7.2 (somente leitura): tráfego agregado em Gbps, "
+            "anomalias de tráfego ativas, eventos de ataque DDoS (vetor, IP alvo, pico bps/pps), mitigações, "
+            "tráfego ao vivo por exporter/interface, top ASNs/conteúdo e peers BGP do Flow."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {
+                    "type": "string",
+                    "enum": ["resumo", "anomalias", "eventos", "ao_vivo", "top", "bgp", "exporters"],
+                    "description": (
+                        "'resumo' (padrão: overview + anomalias ativas + eventos DDoS ativos/recentes + mitigações), "
+                        "'anomalias', 'eventos', 'ao_vivo' (tráfego por exporter/interface), 'top' (top ASNs/conteúdo), "
+                        "'bgp' (peers BGP do Flow) ou 'exporters'."
+                    ),
+                },
+                "somente_ativos": {
+                    "type": "boolean",
+                    "description": "Quando true, retorna apenas anomalias/eventos atualmente ativos (padrão true em anomalias).",
+                },
+                "termo": {
+                    "type": "string",
+                    "description": "Filtro parcial opcional (nome de exporter, interface, vetor de ataque, ASN ou IP).",
+                },
+                "limite": {
+                    "type": "integer",
+                    "description": "Máximo de itens retornados (padrão 20, máx 60).",
                 },
             },
         },
@@ -1154,6 +1246,503 @@ def _tool_ravicor_consultar(args: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+def _fmt_bps(valor: Any) -> str:
+    try:
+        fv = float(valor)
+    except (TypeError, ValueError):
+        return "-"
+    if abs(fv) >= 1e9:
+        return f"{fv / 1e9:.2f} Gbps"
+    if abs(fv) >= 1e6:
+        return f"{fv / 1e6:.2f} Mbps"
+    if abs(fv) >= 1e3:
+        return f"{fv / 1e3:.1f} Kbps"
+    return f"{fv:.0f} bps"
+
+
+def _fmt_bytes(valor: Any) -> str:
+    try:
+        fv = float(valor)
+    except (TypeError, ValueError):
+        return "-"
+    if abs(fv) >= 1e12:
+        return f"{fv / 1e12:.2f} TB"
+    if abs(fv) >= 1e9:
+        return f"{fv / 1e9:.2f} GB"
+    if abs(fv) >= 1e6:
+        return f"{fv / 1e6:.1f} MB"
+    if abs(fv) >= 1e3:
+        return f"{fv / 1e3:.1f} KB"
+    return f"{fv:.0f} B"
+
+
+def _fmt_pps(valor: Any) -> str:
+    try:
+        fv = float(valor)
+    except (TypeError, ValueError):
+        return "-"
+    if abs(fv) >= 1e6:
+        return f"{fv / 1e6:.2f} Mpps"
+    if abs(fv) >= 1e3:
+        return f"{fv / 1e3:.1f} kpps"
+    return f"{fv:.0f} pps"
+
+
+def _resolver_olt_ravicor(ravi: Any, alvo: str) -> dict[str, Any] | None:
+    termo = (alvo or "").strip()
+    if not termo:
+        return None
+    olts = ravi.list_olts()
+    if termo.isdigit():
+        for o in olts:
+            if str(o.get("id")) == termo:
+                return o
+    t_norm = normalizar(termo)
+    for o in olts:
+        if normalizar(str(o.get("name") or "")) == t_norm:
+            return o
+    parciais = [o for o in olts if t_norm and t_norm in normalizar(str(o.get("name") or ""))]
+    if parciais:
+        parciais.sort(key=lambda o: len(str(o.get("name") or "")))
+        return parciais[0]
+    return None
+
+
+def _resumir_incidente_olt(inc: dict[str, Any]) -> dict[str, Any]:
+    onts = inc.get("onts") or []
+    por_estado: dict[str, int] = {}
+    amostra: list[dict[str, Any]] = []
+    for o in onts:
+        if not isinstance(o, dict):
+            continue
+        st = str(o.get("state") or "unknown")
+        por_estado[st] = por_estado.get(st, 0) + 1
+        if len(amostra) < 5:
+            amostra.append({
+                "ont": o.get("ont"),
+                "serial": o.get("serial"),
+                "state": st,
+                "login_ou_desc": o.get("description") or o.get("name"),
+            })
+    return {
+        "id": inc.get("id"),
+        "olt_id": inc.get("olt_id"),
+        "olt": inc.get("olt_name"),
+        "pon": f"{inc.get('slot')}/{inc.get('pon')}",
+        "causa": inc.get("cause"),
+        "status": inc.get("status"),
+        "detectado_em": inc.get("detected_at"),
+        "resolvido_em": inc.get("resolved_at"),
+        "onts_afetadas": inc.get("onts_affected"),
+        "onts_total_pon": inc.get("onts_total"),
+        "estados_atuais": por_estado,
+        "amostra_onts": amostra,
+    }
+
+
+def _tool_ravicor_olts(args: dict[str, Any]) -> dict[str, Any]:
+    from clients.ravicor import RavicorClient
+
+    modo = str(args.get("modo") or "resumo").strip().lower()
+    if modo not in {"resumo", "olt", "onts_down", "sinal_baixo", "buscar_ont"}:
+        modo = "resumo"
+    olt_alvo = str(args.get("olt") or "").strip()
+    limite = max(1, min(int(args.get("limite", 25)), 80))
+
+    with RavicorClient() as ravi:
+        if modo == "olt":
+            if not olt_alvo:
+                return {"ok": False, "erro": "Informe o parâmetro 'olt' (nome ou ID) para modo='olt'."}
+            olt_obj = _resolver_olt_ravicor(ravi, olt_alvo)
+            nome_busca = olt_obj["name"] if olt_obj else olt_alvo
+            resumo_olt = ravi.olt_status_summary(nome_busca)
+            if "msg" in resumo_olt and "total_onts" not in resumo_olt:
+                return {"ok": False, "erro": resumo_olt["msg"], "olt_solicitada": olt_alvo}
+            inc_raw = ravi.olt_incidents()
+            inc_olt = [
+                _resumir_incidente_olt(i)
+                for i in (inc_raw.get("incidents") or [])
+                if isinstance(i, dict) and normalizar(str(i.get("olt_name") or "")) == normalizar(str(nome_busca))
+            ]
+            return {
+                "ok": True,
+                "modo": "olt",
+                "olt": olt_obj or {"name": nome_busca},
+                "total_onts": resumo_olt.get("total_onts", 0),
+                "contagem_status": resumo_olt.get("status_counts") or {},
+                "incidentes_ativos": inc_olt[:limite],
+            }
+
+        if modo == "onts_down":
+            causa_filtro = normalizar(str(args.get("causa") or ""))
+            olt_filtro = normalizar(olt_alvo)
+            slot_filtro = str(args.get("slot") or "").strip()
+            pon_filtro = str(args.get("pon") or "").strip()
+            # Quando há filtro local, busca lote maior para não perder registros da OLT desejada
+            fetch_lim = 500 if (olt_filtro or causa_filtro or slot_filtro or pon_filtro) else limite
+            bruto = ravi.onts_down(limit=fetch_lim, offset=0)
+            itens = []
+            por_olt: dict[str, int] = {}
+            por_causa: dict[str, int] = {}
+            for o in bruto.get("onts") or []:
+                if not isinstance(o, dict):
+                    continue
+                olt_nome = str(o.get("olt_name") or "")
+                causa = str(o.get("cause") or "")
+                if olt_filtro and olt_filtro not in normalizar(olt_nome):
+                    continue
+                if causa_filtro and causa_filtro not in normalizar(causa):
+                    continue
+                if slot_filtro and str(o.get("slot") or "") != slot_filtro:
+                    continue
+                if pon_filtro and str(o.get("pon") or "") != pon_filtro:
+                    continue
+                por_olt[olt_nome] = por_olt.get(olt_nome, 0) + 1
+                por_causa[causa or "desconhecida"] = por_causa.get(causa or "desconhecida", 0) + 1
+                if len(itens) < limite:
+                    itens.append({
+                        "olt": olt_nome,
+                        "pon": f"{o.get('slot')}/{o.get('pon')}",
+                        "ont": o.get("ont"),
+                        "serial": o.get("serial"),
+                        "mac": o.get("mac"),
+                        "causa": causa,
+                        "offline_desde": o.get("offline_since"),
+                    })
+            return {
+                "ok": True,
+                "modo": "onts_down",
+                "total_geral_servidor": bruto.get("total", len(itens)),
+                "olts_inacessiveis": len(bruto.get("olts_unreachable") or [])
+                if isinstance(bruto.get("olts_unreachable"), list)
+                else bruto.get("olts_unreachable", 0),
+                "total_filtrado": sum(por_olt.values()),
+                "por_causa": por_causa,
+                "top_olts": [
+                    {"olt": k, "qtd": v}
+                    for k, v in sorted(por_olt.items(), key=lambda kv: -kv[1])[:10]
+                ],
+                "onts": itens,
+            }
+
+        if modo == "sinal_baixo":
+            threshold = args.get("threshold")
+            olt_filtro = normalizar(olt_alvo)
+            slot_filtro = str(args.get("slot") or "").strip()
+            pon_filtro = str(args.get("pon") or "").strip()
+            fetch_lim = 500 if (olt_filtro or slot_filtro or pon_filtro) else limite
+            bruto = ravi.olt_low_signal(
+                limit=fetch_lim,
+                offset=0,
+                threshold=float(threshold) if threshold is not None else None,
+            )
+            itens = []
+            por_olt: dict[str, int] = {}
+            for o in bruto.get("onts") or []:
+                if not isinstance(o, dict):
+                    continue
+                olt_nome = str(o.get("olt_name") or "")
+                if olt_filtro and olt_filtro not in normalizar(olt_nome):
+                    continue
+                if slot_filtro and str(o.get("slot") or "") != slot_filtro:
+                    continue
+                if pon_filtro and str(o.get("pon") or "") != pon_filtro:
+                    continue
+                por_olt[olt_nome] = por_olt.get(olt_nome, 0) + 1
+                if len(itens) < limite:
+                    itens.append({
+                        "olt": olt_nome,
+                        "pon": f"{o.get('slot')}/{o.get('pon')}",
+                        "ont": o.get("ont"),
+                        "serial": o.get("ns"),
+                        "login_ou_desc": o.get("description") or o.get("name"),
+                        "rx_ont_dbm": o.get("rx_ont"),
+                        "tx_ont_dbm": o.get("tx_ont"),
+                        "rx_olt_dbm": o.get("rx_olt"),
+                        "distancia_m": o.get("distance"),
+                        "status": o.get("status"),
+                    })
+            return {
+                "ok": True,
+                "modo": "sinal_baixo",
+                "total_geral_servidor": bruto.get("total", len(itens)),
+                "total_filtrado": sum(por_olt.values()),
+                "top_olts": [
+                    {"olt": k, "qtd": v}
+                    for k, v in sorted(por_olt.items(), key=lambda kv: -kv[1])[:10]
+                ],
+                "onts": itens,
+            }
+
+        if modo == "buscar_ont":
+            serial = str(args.get("serial") or "").strip() or None
+            mac = str(args.get("mac") or "").strip() or None
+            slot = str(args.get("slot") or "").strip() or None
+            pon = str(args.get("pon") or "").strip() or None
+            if not any((serial, mac, slot)):
+                return {
+                    "ok": False,
+                    "erro": "Para modo='buscar_ont', informe ao menos 'serial', 'mac' ou 'slot'.",
+                }
+            olt_obj = _resolver_olt_ravicor(ravi, olt_alvo) if olt_alvo else None
+            bruto = ravi.search_ont(
+                ns=serial,
+                mac=mac,
+                slot=slot,
+                pon=pon,
+                name=olt_obj["name"] if olt_obj else (olt_alvo or None),
+            )
+            if "msg" in bruto and "onts" not in bruto and "data" not in bruto:
+                return {"ok": False, "erro": bruto["msg"]}
+            onts_raw = bruto.get("onts", bruto.get("data", []))
+            if not isinstance(onts_raw, list):
+                onts_raw = [onts_raw] if onts_raw else []
+            limpos = []
+            for o in onts_raw[:limite]:
+                if not isinstance(o, dict):
+                    continue
+                limpos.append({
+                    k: v
+                    for k, v in o.items()
+                    if k not in {"subscriber", "cpf", "cnpj", "telefone", "endereco"}
+                })
+            return {"ok": True, "modo": "buscar_ont", "total": len(onts_raw), "onts": limpos}
+
+        # modo == "resumo"
+        olts = ravi.list_olts()
+        down = ravi.olts_down()
+        incs = ravi.olt_incidents()
+        inc_lista = [_resumir_incidente_olt(i) for i in (incs.get("incidents") or []) if isinstance(i, dict)]
+        if olt_alvo:
+            t_olt = normalizar(olt_alvo)
+            olts = [o for o in olts if t_olt in normalizar(str(o.get("name") or ""))]
+            inc_lista = [i for i in inc_lista if t_olt in normalizar(str(i.get("olt") or ""))]
+        return {
+            "ok": True,
+            "modo": "resumo",
+            "total_olts": len(olts),
+            "olts_fora": down.get("olts") or [],
+            "total_incidentes_pon": len(inc_lista),
+            "incidentes_pon": inc_lista[:limite],
+            "olts": [
+                {
+                    "id": o.get("id"),
+                    "nome": o.get("name"),
+                    "ip": o.get("ip"),
+                    "fabricante": o.get("brand"),
+                    "ultima_coleta": o.get("sync_date"),
+                }
+                for o in olts[:limite]
+            ],
+        }
+
+
+def _fmt_anomalia_flow(a: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": a.get("id"),
+        "tipo": a.get("tipo"),
+        "direcao": a.get("direcao"),
+        "alvo": a.get("label"),
+        "baseline": _fmt_bps(a.get("baseline_bps")),
+        "atual": _fmt_bps(a.get("atual_bps")),
+        "sigma": round(float(a.get("sigma") or 0), 2),
+        "severidade": a.get("severidade"),
+        "status": a.get("status"),
+        "inicio": a.get("inicio"),
+        "fim": a.get("fim"),
+    }
+
+
+def _fmt_evento_flow(e: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": e.get("id"),
+        "exportador_id": e.get("exportador_id"),
+        "vetor": e.get("vetor") or e.get("tipo"),
+        "direcao": e.get("direcao"),
+        "proto": e.get("proto"),
+        "src_ip": e.get("src_ip"),
+        "dst_ip": e.get("dst_ip"),
+        "dst_porta": e.get("dst_porta"),
+        "pico_bps": _fmt_bps(e.get("peak_bps")),
+        "pico_pps": _fmt_pps(e.get("peak_pps")),
+        "severidade": e.get("severidade"),
+        "status": e.get("status"),
+        "mitigado": bool(e.get("mitigado")),
+        "inicio": e.get("inicio") or e.get("detected_at") or e.get("created_at"),
+        "fim": e.get("fim") or e.get("resolved_at"),
+    }
+
+
+def _tool_ravicor_flow(args: dict[str, Any]) -> dict[str, Any]:
+    from clients.ravicor import RavicorClient
+
+    modo = str(args.get("modo") or "resumo").strip().lower()
+    if modo not in {"resumo", "anomalias", "eventos", "ao_vivo", "top", "bgp", "exporters"}:
+        modo = "resumo"
+    termo = normalizar(str(args.get("termo") or ""))
+    limite = max(1, min(int(args.get("limite", 20)), 60))
+
+    with RavicorClient() as ravi:
+        if modo == "anomalias":
+            somente_ativas = bool(args.get("somente_ativos", True))
+            brutas = ravi.flow_anomalies()
+            filtradas = []
+            for a in brutas:
+                if not isinstance(a, dict):
+                    continue
+                if somente_ativas and str(a.get("status") or "").lower() not in {"ativa", "active", "open"}:
+                    continue
+                if termo and termo not in normalizar(f"{a.get('label', '')} {a.get('tipo', '')} {a.get('severidade', '')}"):
+                    continue
+                filtradas.append(_fmt_anomalia_flow(a))
+            return {
+                "ok": True,
+                "modo": "anomalias",
+                "somente_ativas": somente_ativas,
+                "total_encontradas": len(filtradas),
+                "anomalias": filtradas[:limite],
+            }
+
+        if modo == "eventos":
+            somente_ativos = bool(args.get("somente_ativos", False))
+            brutos = ravi.flow_events()
+            filtrados = []
+            for e in brutos:
+                if not isinstance(e, dict):
+                    continue
+                st = str(e.get("status") or "").lower()
+                if somente_ativos and st in {"resolvido", "resolved", "closed", "encerrado"}:
+                    continue
+                if termo:
+                    hay = normalizar(
+                        f"{e.get('vetor', '')} {e.get('tipo', '')} {e.get('src_ip', '')} "
+                        f"{e.get('dst_ip', '')} {e.get('proto', '')}"
+                    )
+                    if termo not in hay:
+                        continue
+                filtrados.append(_fmt_evento_flow(e))
+            return {
+                "ok": True,
+                "modo": "eventos",
+                "somente_ativos": somente_ativos,
+                "total_encontrados": len(filtrados),
+                "eventos": filtrados[:limite],
+            }
+
+        if modo == "ao_vivo":
+            live = ravi.flow_live()
+            exps_out = []
+            for exp in live.get("exporters") or []:
+                if not isinstance(exp, dict):
+                    continue
+                exp_nome = str(exp.get("nome") or "")
+                ifaces = []
+                for itf in exp.get("interfaces") or []:
+                    if not isinstance(itf, dict):
+                        continue
+                    itf_nome = str(itf.get("nome") or "")
+                    if termo and termo not in normalizar(f"{exp_nome} {itf_nome}"):
+                        continue
+                    in_b = float(itf.get("in_bps") or 0)
+                    out_b = float(itf.get("out_bps") or 0)
+                    ifaces.append({
+                        "nome": itf_nome,
+                        "in": _fmt_bps(in_b),
+                        "out": _fmt_bps(out_b),
+                        "in_pps": _fmt_pps(itf.get("in_pps")),
+                        "out_pps": _fmt_pps(itf.get("out_pps")),
+                        "_max_bps": max(in_b, out_b),
+                    })
+                ifaces.sort(key=lambda x: -x["_max_bps"])
+                if termo and not ifaces and termo not in normalizar(exp_nome):
+                    continue
+                exps_out.append({
+                    "id": exp.get("id"),
+                    "nome": exp_nome,
+                    "total_in": _fmt_bps(exp.get("total_in_bps")),
+                    "total_out": _fmt_bps(exp.get("total_out_bps")),
+                    "top_interfaces": [
+                        {k: v for k, v in it.items() if k != "_max_bps"}
+                        for it in ifaces[: max(5, min(limite, 15))]
+                    ],
+                })
+            return {
+                "ok": True,
+                "modo": "ao_vivo",
+                "coletor_online": live.get("collector_online"),
+                "flows_por_seg": live.get("flows_per_sec"),
+                "total_in": _fmt_bps(live.get("total_in_bps")),
+                "total_out": _fmt_bps(live.get("total_out_bps")),
+                "exporters": exps_out,
+            }
+
+        if modo == "top":
+            top_raw = ravi.flow_top()
+            res_top: dict[str, list[dict[str, Any]]] = {}
+            for cat, lista in top_raw.items():
+                if not isinstance(lista, list):
+                    continue
+                itens_cat = []
+                for item in lista:
+                    if not isinstance(item, dict):
+                        continue
+                    val = str(item.get("valor") or item.get("nome") or "")
+                    if termo and termo not in normalizar(val):
+                        continue
+                    itens_cat.append({
+                        "valor": val,
+                        "volume": _fmt_bytes(item.get("bytes")),
+                        "pacotes": item.get("packets"),
+                    })
+                    if len(itens_cat) >= min(limite, 12):
+                        break
+                res_top[cat] = itens_cat
+            return {"ok": True, "modo": "top", "top": res_top}
+
+        if modo == "bgp":
+            bgp = ravi.flow_bgp()
+            return {"ok": True, "modo": "bgp", **bgp}
+
+        if modo == "exporters":
+            exps = ravi.flow_exporters()
+            return {"ok": True, "modo": "exporters", "total": len(exps), "exporters": exps[:limite]}
+
+        # modo == "resumo"
+        ov = ravi.flow_overview()
+        anoms_ativas = [
+            _fmt_anomalia_flow(a)
+            for a in ravi.flow_anomalies()
+            if isinstance(a, dict) and str(a.get("status") or "").lower() in {"ativa", "active", "open"}
+        ]
+        evs_raw = [e for e in ravi.flow_events() if isinstance(e, dict)]
+        evs_ativos = [
+            _fmt_evento_flow(e)
+            for e in evs_raw
+            if str(e.get("status") or "").lower() not in {"resolvido", "resolved", "closed", "encerrado"}
+        ]
+        evs_recentes = [_fmt_evento_flow(e) for e in evs_raw[:8]]
+        mits = ravi.flow_mitigations()
+        return {
+            "ok": True,
+            "modo": "resumo",
+            "coletor_online": ov.get("collector_online"),
+            "versao": ov.get("collector_version"),
+            "idade_snapshot_s": ov.get("snapshot_age_sec"),
+            "flows_por_seg": ov.get("flows_per_sec"),
+            "trafego_in": _fmt_bps(ov.get("total_in_bps")),
+            "trafego_out": _fmt_bps(ov.get("total_out_bps")),
+            "exporters_ativos": f"{ov.get('exporters_active', 0)}/{ov.get('exporters_total', 0)}",
+            "prefixos_monitorados": ov.get("prefixes_monitored", 0),
+            "eventos_ddos_ativos": len(evs_ativos),
+            "mitigacoes_ativas": len(mits),
+            "anomalias_ativas_total": len(anoms_ativas),
+            "anomalias_ativas": anoms_ativas[:limite],
+            "eventos_ativos": evs_ativos[:limite],
+            "mitigacoes": mits[:10],
+            "ultimos_eventos_ddos": evs_recentes,
+        }
+
+
 def _ler_ultimas_linhas(caminho: Path, max_bytes: int = 131_072) -> list[str]:
     """Lê apenas o trecho final de arquivos de log grandes sem carregá-los inteiros na RAM."""
     if not caminho.exists():
@@ -1215,6 +1804,20 @@ def _tool_noc_saude_e_logs(args: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             apis["ixc"] = {"ok": False, "erro": str(exc)[:180]}
 
+        try:
+            from clients.ravicor import RavicorClient
+            t0 = time.monotonic()
+            with RavicorClient() as ravi:
+                caps = ravi.get_capabilities()
+            apis["ravicor"] = {
+                "ok": True,
+                "latencia_ms": round((time.monotonic() - t0) * 1000),
+                "versao": caps.get("versao_sistema"),
+                "somente_leitura": bool(caps.get("somente_leitura", True)),
+            }
+        except Exception as exc:  # noqa: BLE001
+            apis["ravicor"] = {"ok": False, "erro": str(exc)[:180]}
+
         resultado["conectividade_apis"] = apis
 
     return resultado
@@ -1232,6 +1835,8 @@ _HANDLERS = {
     "ixc_clientes_fibra": _tool_ixc_clientes_fibra,
     "ixc_chamados_recentes": _tool_ixc_chamados_recentes,
     "ravicor_consultar": _tool_ravicor_consultar,
+    "ravicor_olts": _tool_ravicor_olts,
+    "ravicor_flow": _tool_ravicor_flow,
     "noc_saude_e_logs": _tool_noc_saude_e_logs,
 }
 
@@ -1288,6 +1893,40 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
         return (
             f"{dados.get('total_concentradoras', 0)} concentradoras, "
             f"{dados.get('total_olts', 0)} OLTs e {dados.get('total_grupos', 0)} grupos"
+        )
+    if nome == "ravicor_olts":
+        m = dados.get("modo")
+        if m == "olt":
+            return f"{(dados.get('olt') or {}).get('name', '?')}: {dados.get('total_onts', 0)} ONTs"
+        if m == "onts_down":
+            return f"{dados.get('total_filtrado', 0)} ONTs down (total servidor {dados.get('total_geral_servidor', 0)})"
+        if m == "sinal_baixo":
+            return f"{dados.get('total_filtrado', 0)} ONTs em sinal baixo"
+        if m == "buscar_ont":
+            return f"{dados.get('total', 0)} ONTs localizadas no Ravicor"
+        return (
+            f"{dados.get('total_olts', 0)} OLTs, "
+            f"{dados.get('total_incidentes_pon', 0)} incidentes PON e "
+            f"{len(dados.get('olts_fora') or [])} OLT(s) fora"
+        )
+    if nome == "ravicor_flow":
+        m = dados.get("modo")
+        if m == "anomalias":
+            return f"{dados.get('total_encontradas', 0)} anomalias no Flow"
+        if m == "eventos":
+            return f"{dados.get('total_encontrados', 0)} eventos DDoS no Flow"
+        if m == "ao_vivo":
+            return f"Flow ao vivo: {dados.get('total_in', '-')} IN / {dados.get('total_out', '-')} OUT"
+        if m == "top":
+            return "Ranking Top tráfego/ASNs no Flow"
+        if m == "bgp":
+            return f"{len(dados.get('route_peers') or [])} peers BGP no Flow"
+        if m == "exporters":
+            return f"{dados.get('total', 0)} exporters sFlow/NetFlow"
+        return (
+            f"Flow {dados.get('trafego_in', '-')} IN · "
+            f"{dados.get('anomalias_ativas_total', 0)} anomalias · "
+            f"{dados.get('eventos_ddos_ativos', 0)} eventos DDoS ativos"
         )
     if nome == "noc_saude_e_logs":
         return f"{len(dados.get('envios_recentes') or [])} lotes recentes do webhook"

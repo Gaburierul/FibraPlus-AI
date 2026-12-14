@@ -1,5 +1,8 @@
 """
-Cliente API para o Ravicor (somente leitura).
+Cliente API para o Ravicor v7.2+ (estritamente somente leitura).
+
+Usa exclusivamente operações de leitura da API pública (`/api/api.php`) e
+nunca invoca comandos de escrita, provisionamento, mitigação ou envio.
 """
 from __future__ import annotations
 
@@ -13,6 +16,10 @@ from dotenv import load_dotenv
 
 RAIZ = Path(__file__).resolve().parent.parent
 load_dotenv(dotenv_path=RAIZ / ".env")
+
+
+def _limpar_data(valor: Any) -> str:
+    return str(valor or "").strip().strip("'").strip('"')
 
 
 class RavicorClient:
@@ -47,14 +54,17 @@ class RavicorClient:
     def __repr__(self) -> str:
         return f"RavicorClient(timeout={self.timeout:g})"
 
-    def _call(self, action: str, operation: str, **extra_params: Any) -> dict[str, Any]:
+    def _call(self, action: str, operation: Optional[str] = None, **extra_params: Any) -> dict[str, Any]:
         """Faz a chamada POST com form-data padrão do Ravicor."""
-        data = {
+        data: dict[str, Any] = {
             "token": self.token,
             "action": action,
-            "operation": operation,
         }
-        data.update(extra_params)
+        if operation:
+            data["operation"] = operation
+        for k, v in extra_params.items():
+            if v is not None:
+                data[k] = v
 
         response = self._session.post(self.url, data=data, timeout=self.timeout)
         response.raise_for_status()
@@ -62,6 +72,15 @@ class RavicorClient:
         if not isinstance(resultado, dict):
             raise ValueError("Resposta inválida da API Ravicor: esperado um objeto JSON.")
         return resultado
+
+    def get_capabilities(self) -> dict[str, Any]:
+        """Consulta permissões e operações liberadas para a chave atual."""
+        res = self._call("capabilities")
+        return res.get("data", res)
+
+    # ------------------------------------------------------------------
+    # Dispositivos e Concentradoras (base existente)
+    # ------------------------------------------------------------------
 
     def list_device_groups(self) -> list[dict[str, Any]]:
         """Lista os grupos de dispositivos cadastrados."""
@@ -77,19 +96,170 @@ class RavicorClient:
         res = self._call("dispositivo", "list_devices", **params)
         return res.get("devices", [])
 
-    def list_olts(self) -> list[dict[str, Any]]:
-        """Lista as OLTs cadastradas."""
-        res = self._call("olt", "list_olts")
-        return res.get("olts", res.get("data", []))
+    def get_device(self, device_id: int) -> dict[str, Any]:
+        """Obtém os detalhes de um dispositivo específico."""
+        return self._call("dispositivo", "get_device", id=device_id)
 
     def list_concentradoras(self) -> list[dict[str, Any]]:
         """Lista as concentradoras cadastradas no Ravicor."""
         res = self._call("concentradora", "list")
         return res.get("data", res.get("concentradoras", []))
 
-    def get_device(self, device_id: int) -> dict[str, Any]:
-        """Obtém os detalhes de um dispositivo específico."""
-        return self._call("dispositivo", "get_device", id=device_id)
+    # ------------------------------------------------------------------
+    # OLTs & ONTs (v7.2 — somente leitura)
+    # ------------------------------------------------------------------
+
+    def list_olts(self) -> list[dict[str, Any]]:
+        """Lista as OLTs monitoradas no Ravicor via ``olt.search_olt``."""
+        res = self._call("olt", "search_olt")
+        olts = res.get("olts", res.get("data", []))
+        if not isinstance(olts, list):
+            return []
+        normalizadas: list[dict[str, Any]] = []
+        for o in olts:
+            if not isinstance(o, dict):
+                continue
+            item = dict(o)
+            if "sync_date" in item:
+                item["sync_date"] = _limpar_data(item["sync_date"])
+            normalizadas.append(item)
+        return normalizadas
+
+    def olt_status_summary(self, nome_ou_id: str | int) -> dict[str, Any]:
+        """Retorna contagem de ONTs (online, offline, break, low-signal, signal-alert) de uma OLT."""
+        valor = str(nome_ou_id).strip()
+        if not valor:
+            raise ValueError("Informe o nome ou ID da OLT.")
+        params: dict[str, Any] = {"id": int(valor)} if valor.isdigit() else {"name": valor}
+        return self._call("olt", "status_summary", **params)
+
+    def olt_incidents(self) -> dict[str, Any]:
+        """Lista incidentes de PON abertos/recentes detectados nas OLTs pelo Ravicor."""
+        return self._call("olt", "incidents")
+
+    def olts_down(self) -> dict[str, Any]:
+        """Lista OLTs sem coleta ou inacessíveis no Ravicor."""
+        return self._call("olt", "olts_down")
+
+    def onts_down(self, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """Lista ONTs atualmente desconectadas com slot, PON, serial, causa e horário."""
+        lim = max(1, min(int(limit), 500))
+        off = max(0, int(offset))
+        return self._call("olt", "onts_down", limit=lim, offset=off)
+
+    def olt_low_signal(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        threshold: Optional[float] = None,
+        include_alert: bool = False,
+    ) -> dict[str, Any]:
+        """Lista ONTs com sinal óptico degradado (RX baixo), ordenadas do pior para o melhor."""
+        lim = max(1, min(int(limit), 500))
+        off = max(0, int(offset))
+        params: dict[str, Any] = {"limit": lim, "offset": off}
+        if threshold is not None:
+            params["threshold"] = threshold
+        if include_alert:
+            params["include_alert"] = 1
+        return self._call("olt", "low_signal", **params)
+
+    def search_ont(
+        self,
+        *,
+        ns: Optional[str] = None,
+        mac: Optional[str] = None,
+        slot: Optional[str | int] = None,
+        pon: Optional[str | int] = None,
+        name: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Busca ONTs por número de série (``ns``), ``mac`` ou ``slot``/``pon``."""
+        if not any(v is not None and str(v).strip() for v in (ns, mac, slot)):
+            raise ValueError("Informe ao menos um parâmetro: 'ns' (serial), 'mac' ou 'slot'.")
+        params: dict[str, Any] = {}
+        if ns and str(ns).strip():
+            params["ns"] = str(ns).strip()
+        if mac and str(mac).strip():
+            params["mac"] = str(mac).strip()
+        if slot is not None and str(slot).strip():
+            params["slot"] = str(slot).strip()
+        if pon is not None and str(pon).strip():
+            params["pon"] = str(pon).strip()
+        if name and str(name).strip():
+            params["name"] = str(name).strip()
+        return self._call("olt", "search_ont", **params)
+
+    # ------------------------------------------------------------------
+    # Flow & Anti-DDoS (v7.2 — somente leitura)
+    # ------------------------------------------------------------------
+
+    def flow_overview(self) -> dict[str, Any]:
+        """Visão geral do coletor Flow/Anti-DDoS (Gbps IN/OUT, flows/s, anomalias e eventos ativos)."""
+        res = self._call("flow", "overview")
+        return res.get("data", res)
+
+    def flow_health(self) -> dict[str, Any]:
+        """Saúde interna do coletor NetFlow/sFlow (uptime, pps, drops e lag)."""
+        res = self._call("flow", "health")
+        return res.get("data", res)
+
+    def flow_exporters(self) -> list[dict[str, Any]]:
+        """Lista roteadores/CGNATs exportadores de fluxo (sFlow/NetFlow/IPFIX)."""
+        res = self._call("flow", "exporters")
+        data = res.get("data", res)
+        exps = data.get("exporters", []) if isinstance(data, dict) else []
+        return exps if isinstance(exps, list) else []
+
+    def flow_anomalies(self) -> list[dict[str, Any]]:
+        """Lista anomalias de tráfego detectadas pelo baseline do Flow."""
+        res = self._call("flow", "anomalies")
+        data = res.get("data", res)
+        anoms = data.get("anomalies", []) if isinstance(data, dict) else []
+        return anoms if isinstance(anoms, list) else []
+
+    def flow_events(self) -> list[dict[str, Any]]:
+        """Lista eventos de ataque/DDoS detectados pelo Flow."""
+        res = self._call("flow", "events")
+        data = res.get("data", res)
+        evs = data.get("events", []) if isinstance(data, dict) else []
+        return evs if isinstance(evs, list) else []
+
+    def flow_mitigations(self) -> list[dict[str, Any]]:
+        """Lista mitigações Anti-DDoS (FlowSpec/RTBH) ativas."""
+        res = self._call("flow", "mitigations")
+        data = res.get("data", res)
+        mits = data.get("mitigations", []) if isinstance(data, dict) else []
+        return mits if isinstance(mits, list) else []
+
+    def flow_top(self) -> dict[str, Any]:
+        """Ranking de top conteúdo/ASNs, protocolos e tráfego no Flow."""
+        res = self._call("flow", "top")
+        data = res.get("data", res)
+        top = data.get("top", data) if isinstance(data, dict) else {}
+        return top if isinstance(top, dict) else {}
+
+    def flow_live(self) -> dict[str, Any]:
+        """Retrato ao vivo de tráfego por exporter e por interface."""
+        res = self._call("flow", "live")
+        data = res.get("data", res)
+        return data if isinstance(data, dict) else {}
+
+    def flow_bgp(self) -> dict[str, Any]:
+        """Status dos peers BGP e contagem de prefixos recebidos no módulo Flow."""
+        res = self._call("flow", "bgp")
+        data = res.get("data", res)
+        return data if isinstance(data, dict) else {}
+
+    def flow_prefixes(self) -> list[dict[str, Any]]:
+        """Lista prefixos monitorados pelo módulo Flow/Anti-DDoS."""
+        res = self._call("flow", "prefixes")
+        data = res.get("data", res)
+        prefs = data.get("prefixes", []) if isinstance(data, dict) else []
+        return prefs if isinstance(prefs, list) else []
+
+    # ------------------------------------------------------------------
+    # Busca unificada
+    # ------------------------------------------------------------------
 
     def search_devices(self, termo: str, limite: int = 30) -> list[dict[str, Any]]:
         """Busca unificada por nome ou IP entre concentradoras, OLTs e dispositivos."""
@@ -100,7 +270,7 @@ class RavicorClient:
             if not alvo:
                 return True
             texto = " ".join(
-                str(item.get(k, "")) for k in ("name", "nome", "ip", "host", "modelo", "fabricante")
+                str(item.get(k, "")) for k in ("name", "nome", "ip", "host", "modelo", "fabricante", "brand")
             ).lower()
             return alvo in texto
 
@@ -124,8 +294,8 @@ class RavicorClient:
                     "id": olt.get("id"),
                     "nome": olt.get("nome") or olt.get("name"),
                     "ip": olt.get("ip"),
-                    "fabricante": olt.get("fabricante") or olt.get("vendor"),
-                    "status": olt.get("status"),
+                    "fabricante": olt.get("brand") or olt.get("fabricante") or olt.get("vendor"),
+                    "ultima_sincronizacao": olt.get("sync_date"),
                 })
 
         for g in self.list_device_groups():

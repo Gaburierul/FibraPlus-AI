@@ -877,6 +877,7 @@
       const apis = d.conectividade_apis || {};
       const zbx = apis.zabbix || {};
       const ixc = apis.ixc || {};
+      const ravi = apis.ravicor || {};
       state.quickPromptContext = "Verifique a saúde geral do NOC, conectividade das APIs e os últimos envios do webhook.";
 
       const envios = (d.envios_recentes || []).slice().reverse();
@@ -903,6 +904,10 @@
           <div class="kpi-card">
             <span class="kpi-label">API IXC (Leitura)</span>
             <span class="kpi-val" style="font-size:14px;">${ixc.ok ? `<span class="badge badge-ok">Online · ${ixc.latencia_ms} ms</span>` : `<span class="badge badge-danger">Indisponível</span>`}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">API Ravicor (Leitura)</span>
+            <span class="kpi-val" style="font-size:14px;">${ravi.ok ? `<span class="badge badge-ok">Online · ${ravi.latencia_ms} ms</span>` : `<span class="badge badge-danger">Indisponível</span>`}</span>
           </div>
         </div>
         <div class="table-wrap">
