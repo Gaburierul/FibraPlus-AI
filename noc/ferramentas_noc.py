@@ -218,6 +218,8 @@ ROTULOS_FERRAMENTAS: dict[str, str] = {
     "ravicor_consultar": "Consultando equipamentos e OLTs no Ravicor",
     "ravicor_olts": "Consultando OLTs, incidentes de PON e sinal óptico no Ravicor",
     "ravicor_flow": "Analisando tráfego, anomalias e eventos Anti-DDoS no Ravicor Flow",
+    "ravicor_concentradoras": "Consultando concentradoras BNG e sessões PPPoE no Ravicor",
+    "ravicor_infra_servicos": "Consultando sensores, RBL, DNS e serviços no Ravicor",
     "noc_saude_e_logs": "Verificando saúde do NOC e logs recentes do webhook",
 }
 
@@ -663,6 +665,91 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
                 "limite": {
                     "type": "integer",
                     "description": "Máximo de itens retornados (padrão 20, máx 60).",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "ravicor_concentradoras",
+        "description": (
+            "Consulta concentradoras BNG/BRAS e sessões PPPoE no Ravicor v7.2 (somente leitura): "
+            "estatísticas globais (online/offline por BRAS), diagnóstico de um usuário PPPoE "
+            "(IP, VLAN, tráfego, ping_ms, jitter_ms, packet_loss, quedas e histórico) e lista de usuários offline."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {
+                    "type": "string",
+                    "enum": ["resumo", "usuario", "offline"],
+                    "description": (
+                        "'resumo' (padrão: estatísticas das BRAS e contagem online/offline), "
+                        "'usuario' (detalhes de sessão + ping/jitter/perda + histórico de um login PPPoE), "
+                        "'offline' (lista sessões desconectadas filtrável por concentradora ou termo)."
+                    ),
+                },
+                "username": {
+                    "type": "string",
+                    "description": "Login PPPoE do usuário para modo='usuario' (com ou sem '@dominio').",
+                },
+                "concentradora": {
+                    "type": "string",
+                    "description": "Opcional: nome parcial ou ID da concentradora (ex.: 'SPIPE', 'ALT', '2').",
+                },
+                "termo": {
+                    "type": "string",
+                    "description": "Filtro opcional em modo='offline' (trecho de username, IP ou VLAN).",
+                },
+                "limite": {
+                    "type": "integer",
+                    "description": "Máximo de registros retornados (padrão 25, máx 60).",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "ravicor_infra_servicos",
+        "description": (
+            "Consulta módulos complementares do Ravicor v7.2 (somente leitura): alertas/sensores/topologia "
+            "dos dispositivos monitorados, verificação de blocos CIDR e IPs em RBL/blacklist (IP Docs), "
+            "saúde do DNS (Unbound recursivo e zonas autoritativas) e monitoramento de Serviços externos."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {
+                    "type": "string",
+                    "enum": ["alertas", "dispositivo", "topologia", "ipdocs_rbl", "dns", "servicos"],
+                    "description": (
+                        "'alertas' (resumo de dispositivos/sensores + alertas ativos no Ravicor), "
+                        "'dispositivo' (busca equipamento e lê sensores atuais), "
+                        "'topologia' (árvore de grupos/sensores com foco em falhas), "
+                        "'ipdocs_rbl' (blocos CIDR, ocupação e consulta de IPs em blacklist RBL), "
+                        "'dns' (Unbound recursivo + domínios autoritativos) ou "
+                        "'servicos' (downdetector de serviços externos)."
+                    ),
+                },
+                "termo": {
+                    "type": "string",
+                    "description": "Filtro opcional (nome de dispositivo, grupo, IP, domínio ou serviço).",
+                },
+                "ip": {
+                    "type": "string",
+                    "description": "Opcional em modo='ipdocs_rbl': IP público específico para consultar status e RBL.",
+                },
+                "somente_rbl": {
+                    "type": "boolean",
+                    "description": "Em modo='ipdocs_rbl', quando true (padrão) lista apenas IPs em blacklist RBL.",
+                },
+                "device_id": {
+                    "type": "integer",
+                    "description": "Opcional em modo='dispositivo': ID numérico direto do dispositivo no Ravicor.",
+                },
+                "limite": {
+                    "type": "integer",
+                    "description": "Máximo de itens retornados (padrão 25, máx 60).",
                 },
             },
         },
@@ -1743,6 +1830,449 @@ def _tool_ravicor_flow(args: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+def _resolver_concentradora_ravicor(
+    concs: list[dict[str, Any]], alvo: str
+) -> list[dict[str, Any]]:
+    termo = (alvo or "").strip()
+    if not termo:
+        return concs
+    if termo.isdigit():
+        return [c for c in concs if str(c.get("id")) == termo]
+    t_norm = normalizar(termo)
+    return [
+        c for c in concs
+        if t_norm in normalizar(f"{c.get('nome', '')} {c.get('ip', '')}")
+    ]
+
+
+def _tool_ravicor_concentradoras(args: dict[str, Any]) -> dict[str, Any]:
+    from clients.ravicor import RavicorClient
+
+    modo = str(args.get("modo") or "resumo").strip().lower()
+    if modo not in {"resumo", "usuario", "offline"}:
+        modo = "resumo"
+    conc_alvo = str(args.get("concentradora") or "").strip()
+    termo = normalizar(str(args.get("termo") or ""))
+    limite = max(1, min(int(args.get("limite", 25)), 60))
+
+    with RavicorClient() as ravi:
+        concs = [c for c in ravi.list_concentradoras() if isinstance(c, dict)]
+
+        if modo == "usuario":
+            username = str(args.get("username") or "").strip()
+            if not username:
+                return {"ok": False, "erro": "Informe o parâmetro 'username' para modo='usuario'."}
+            alvos = _resolver_concentradora_ravicor(concs, conc_alvo)
+            if not alvos:
+                return {"ok": False, "erro": f"Concentradora não encontrada: {conc_alvo!r}"}
+
+            candidatos_user = [username]
+            if "@" not in username:
+                candidatos_user.append(f"{username}@fibraplus")
+
+            encontrados = []
+            for c in alvos:
+                cid = c.get("id")
+                if cid is None:
+                    continue
+                for uname in candidatos_user:
+                    try:
+                        det_resp = ravi.concentradora_user_details(uname, int(cid))
+                    except Exception:  # noqa: BLE001
+                        continue
+                    det = det_resp.get("data") if isinstance(det_resp, dict) else None
+                    if det_resp.get("success") and isinstance(det, dict) and det.get("username"):
+                        hist_itens = []
+                        try:
+                            hist_resp = ravi.concentradora_user_history(uname, int(cid))
+                            raw_hist = hist_resp.get("data") if isinstance(hist_resp, dict) else []
+                            if isinstance(raw_hist, list):
+                                hist_itens = raw_hist[: min(limite, 15)]
+                        except Exception:  # noqa: BLE001
+                            pass
+                        encontrados.append({
+                            "concentradora_id": det.get("concentradora_id", cid),
+                            "concentradora": det.get("concentradora_nome") or c.get("nome"),
+                            "username": det.get("username"),
+                            "status": det.get("status"),
+                            "ip": det.get("ip"),
+                            "vlan": det.get("vlan"),
+                            "download": _fmt_bytes(det.get("download_bytes")),
+                            "upload": _fmt_bytes(det.get("upload_bytes")),
+                            "ping_ms": det.get("ping_ms"),
+                            "jitter_ms": det.get("jitter_ms"),
+                            "packet_loss": det.get("packet_loss"),
+                            "quedas_linkdown": det.get("linkdown_count"),
+                            "data_desconexao": det.get("data_desconexao"),
+                            "historico_sessoes": hist_itens,
+                        })
+                        break
+            return {
+                "ok": True,
+                "modo": "usuario",
+                "username_buscado": username,
+                "total_encontrados": len(encontrados),
+                "sessoes": encontrados,
+            }
+
+        if modo == "offline":
+            alvos = _resolver_concentradora_ravicor(concs, conc_alvo)
+            if not alvos:
+                return {"ok": False, "erro": f"Concentradora não encontrada: {conc_alvo!r}"}
+            offline_lista = []
+            totais_por_bras: dict[str, int] = {}
+            for c in alvos:
+                cid = c.get("id")
+                cnome = str(c.get("nome") or cid)
+                if cid is None:
+                    continue
+                usuarios = ravi.concentradora_users(int(cid), status="offline")
+                cont_bras = 0
+                for u in usuarios:
+                    if not isinstance(u, dict):
+                        continue
+                    if termo:
+                        hay = normalizar(f"{u.get('username', '')} {u.get('ip', '')} {u.get('vlan', '')}")
+                        if termo not in hay:
+                            continue
+                    cont_bras += 1
+                    if len(offline_lista) < limite:
+                        offline_lista.append({
+                            "concentradora": cnome,
+                            "username": u.get("username"),
+                            "ip": u.get("ip"),
+                            "vlan": u.get("vlan"),
+                            "data_desconexao": u.get("data_desconexao"),
+                            "download": _fmt_bytes(u.get("download_bytes")),
+                            "upload": _fmt_bytes(u.get("upload_bytes")),
+                        })
+                totais_por_bras[cnome] = cont_bras
+            return {
+                "ok": True,
+                "modo": "offline",
+                "total_offline_filtrado": sum(totais_por_bras.values()),
+                "por_concentradora": totais_por_bras,
+                "usuarios_offline": offline_lista,
+            }
+
+        # modo == "resumo"
+        stats = ravi.concentradora_statistics()
+        return {
+            "ok": True,
+            "modo": "resumo",
+            "total_concentradoras": stats.get("total_concentradoras", len(concs)),
+            "total_usuarios_pppoe": stats.get("total_usuarios_pppoe"),
+            "usuarios_online": stats.get("usuarios_online"),
+            "usuarios_offline": stats.get("usuarios_offline"),
+            "top_concentradoras": stats.get("top_concentradoras") or [],
+            "concentradoras": [
+                {
+                    "id": c.get("id"),
+                    "nome": c.get("nome"),
+                    "ip": c.get("ip"),
+                    "status": c.get("status_descricao") or c.get("status"),
+                    "ultima_sincronizacao": c.get("ultima_sincronizacao"),
+                    "alerta_pppoe_ativo": c.get("alerta_pppoe_ativo"),
+                }
+                for c in concs
+            ],
+        }
+
+
+def _tool_ravicor_infra_servicos(args: dict[str, Any]) -> dict[str, Any]:
+    from clients.ravicor import RavicorClient
+
+    modo = str(args.get("modo") or "alertas").strip().lower()
+    if modo not in {"alertas", "dispositivo", "topologia", "ipdocs_rbl", "dns", "servicos"}:
+        modo = "alertas"
+    termo_raw = str(args.get("termo") or "").strip()
+    termo = normalizar(termo_raw)
+    limite = max(1, min(int(args.get("limite", 25)), 60))
+
+    with RavicorClient() as ravi:
+        if modo == "dispositivo":
+            dev_id = args.get("device_id")
+            if dev_id is not None:
+                det = ravi.get_device(int(dev_id))
+                sensores = ravi.device_list_sensors(int(dev_id))
+                return {
+                    "ok": True,
+                    "modo": "dispositivo",
+                    "dispositivo": det.get("device", det),
+                    "total_sensores": len(sensores),
+                    "sensores": sensores[:limite],
+                }
+            if len(termo_raw) < 2:
+                return {
+                    "ok": False,
+                    "erro": "Para modo='dispositivo', informe 'termo' (>= 2 caracteres) ou 'device_id'.",
+                }
+            busca = ravi.device_search(termo_raw)
+            res = busca.get("results") if isinstance(busca, dict) else {}
+            devs = [d for d in (res.get("devices") or []) if isinstance(d, dict)]
+            grupos = [g for g in (res.get("groups") or []) if isinstance(g, dict)]
+            detalhados = []
+            for d in devs[:3]:
+                did = d.get("id")
+                sens = ravi.device_list_sensors(int(did)) if did is not None else []
+                detalhados.append({
+                    "id": did,
+                    "nome": d.get("name"),
+                    "ip": d.get("ip"),
+                    "equipamento": d.get("equipment"),
+                    "total_sensores": len(sens),
+                    "sensores": [
+                        {
+                            "id": s.get("id"),
+                            "nome": s.get("name"),
+                            "status": s.get("status_text") or s.get("status"),
+                            "valor": s.get("value"),
+                            "tag": s.get("tag"),
+                        }
+                        for s in sens[:25]
+                    ],
+                })
+            return {
+                "ok": True,
+                "modo": "dispositivo",
+                "termo": termo_raw,
+                "grupos_encontrados": grupos[:15],
+                "total_dispositivos": len(devs),
+                "dispositivos": detalhados,
+            }
+
+        if modo == "topologia":
+            topo = ravi.device_topology()
+            grupos_raw = topo.get("groups") if isinstance(topo, dict) else []
+            grupos_resumo = []
+            sensores_problema = []
+            for g in grupos_raw or []:
+                if not isinstance(g, dict):
+                    continue
+                gnome = str(g.get("name") or "")
+                devs_g = g.get("devices") or []
+                g_casa = not termo or termo in normalizar(gnome)
+                devs_ok = 0
+                devs_prob = 0
+                for d in devs_g:
+                    if not isinstance(d, dict):
+                        continue
+                    dnome = str(d.get("name") or "")
+                    dip = str(d.get("ip") or "")
+                    d_casa = g_casa or (termo in normalizar(f"{dnome} {dip}"))
+                    if not d_casa:
+                        continue
+                    sens = d.get("sensors") or []
+                    # No Ravicor: status 6 = OK, status 2 = Paused; 1/3/4 = Offline/Alert/Critical
+                    ruins = [
+                        s for s in sens
+                        if isinstance(s, dict)
+                        and int(s.get("pausar") or 0) == 0
+                        and int(s.get("status") or 6) not in {6, 2}
+                    ]
+                    if ruins:
+                        devs_prob += 1
+                        for sr in ruins:
+                            if len(sensores_problema) < limite:
+                                sensores_problema.append({
+                                    "grupo": gnome,
+                                    "dispositivo": dnome,
+                                    "ip": dip,
+                                    "sensor": sr.get("name"),
+                                    "status_cod": sr.get("status"),
+                                    "valor": sr.get("value"),
+                                })
+                    else:
+                        devs_ok += 1
+                if devs_ok or devs_prob:
+                    grupos_resumo.append({
+                        "grupo": gnome,
+                        "dispositivos_ok": devs_ok,
+                        "dispositivos_com_falha": devs_prob,
+                    })
+            return {
+                "ok": True,
+                "modo": "topologia",
+                "total_grupos": len(grupos_resumo),
+                "grupos": grupos_resumo[:30],
+                "sensores_com_falha": sensores_problema,
+            }
+
+        if modo == "ipdocs_rbl":
+            ip_especifico = str(args.get("ip") or "").strip()
+            somente_rbl = bool(args.get("somente_rbl", True))
+            blocos_resp = ravi.ipdocs_list()
+            blocos = [b for b in (blocos_resp.get("data") or []) if isinstance(b, dict)]
+            ips_filtrados = []
+            detalhe_ip = None
+            for b in blocos:
+                bid = b.get("id")
+                bnome = f"{b.get('nome', '')} ({b.get('bloco', '')}/{b.get('mascara', '')})"
+                if bid is None:
+                    continue
+                for item in ravi.ipdocs_ips(int(bid)):
+                    if not isinstance(item, dict):
+                        continue
+                    end = str(item.get("ip") or "")
+                    em_rbl = bool(item.get("em_rbl"))
+                    if ip_especifico:
+                        if end == ip_especifico or ip_especifico in end:
+                            if end == ip_especifico and item.get("id") is not None:
+                                try:
+                                    detalhe_ip = ravi.ipdocs_ip_get(int(item["id"]))
+                                except Exception:  # noqa: BLE001
+                                    detalhe_ip = item
+                            ips_filtrados.append({
+                                "bloco": bnome,
+                                "ip": end,
+                                "em_rbl": em_rbl,
+                                "status": item.get("status"),
+                                "criticidade": item.get("criticidade"),
+                                "hostname": item.get("hostname"),
+                                "uso": item.get("uso"),
+                                "equipamento": item.get("equipamento"),
+                            })
+                        continue
+                    if somente_rbl and not em_rbl:
+                        continue
+                    if termo and termo not in normalizar(
+                        f"{end} {item.get('hostname', '')} {item.get('equipamento', '')} {item.get('uso', '')} {bnome}"
+                    ):
+                        continue
+                    ips_filtrados.append({
+                        "bloco": bnome,
+                        "ip": end,
+                        "em_rbl": em_rbl,
+                        "status": item.get("status"),
+                        "criticidade": item.get("criticidade"),
+                        "hostname": item.get("hostname"),
+                        "uso": item.get("uso"),
+                    })
+            return {
+                "ok": True,
+                "modo": "ipdocs_rbl",
+                "total_blocos": len(blocos),
+                "total_ips_em_rbl_servidor": blocos_resp.get("ips_em_rbl", 0),
+                "blocos": [
+                    {
+                        "id": b.get("id"),
+                        "nome": b.get("nome"),
+                        "cidr": f"{b.get('bloco')}/{b.get('mascara')}",
+                        "total_ips": b.get("total_ips"),
+                        "ips_usados": b.get("ips_usados"),
+                        "ocupacao_pct": b.get("ocupacao"),
+                        "ultima_verificacao": b.get("ultima_verificacao"),
+                    }
+                    for b in blocos
+                ],
+                "total_filtrado": len(ips_filtrados),
+                "detalhe_ip": detalhe_ip,
+                "ips": ips_filtrados[:limite],
+            }
+
+        if modo == "dns":
+            rec = ravi.dns_recursive()
+            auth = ravi.dns_authoritative()
+            dominios_out = []
+            for dom in (auth.get("authoritative") or []):
+                if not isinstance(dom, dict):
+                    continue
+                dname = str(dom.get("domain") or "")
+                entries = [
+                    {
+                        "nome": e.get("name"),
+                        "tipo": e.get("type"),
+                        "valor": e.get("value"),
+                    }
+                    for e in (dom.get("entries") or [])
+                    if isinstance(e, dict)
+                    and (not termo or termo in normalizar(f"{dname} {e.get('name', '')} {e.get('value', '')}"))
+                ]
+                if termo and not entries and termo not in normalizar(dname):
+                    continue
+                dominios_out.append({
+                    "dominio": dname,
+                    "dnssec": bool((dom.get("dnssec") or {}).get("keytag")),
+                    "total_registros": len(entries),
+                    "registros": entries[: min(limite, 25)],
+                })
+            return {
+                "ok": True,
+                "modo": "dns",
+                "recursivo_status": rec.get("service_status"),
+                "recursivo_metricas": rec.get("current_metrics"),
+                "recursivo_seguranca": rec.get("security_metrics"),
+                "recursivo_cache": rec.get("cache_metrics"),
+                "autoritativo_servico": auth.get("servico"),
+                "dominios_autoritativos": dominios_out,
+            }
+
+        if modo == "servicos":
+            svcs_resp = ravi.services_list()
+            cfg = ravi.services_config()
+            itens = []
+            por_cat: dict[str, int] = {}
+            for s in (svcs_resp.get("data") or []):
+                if not isinstance(s, dict):
+                    continue
+                cat = str(s.get("categoria") or "Outros")
+                if termo and termo not in normalizar(f"{s.get('nome', '')} {cat} {s.get('slug', '')}"):
+                    continue
+                por_cat[cat] = por_cat.get(cat, 0) + 1
+                if len(itens) < limite:
+                    itens.append({
+                        "id": s.get("id"),
+                        "nome": s.get("nome"),
+                        "categoria": cat,
+                        "slug": s.get("slug"),
+                    })
+            return {
+                "ok": True,
+                "modo": "servicos",
+                "monitoramento_ativo": bool(svcs_resp.get("ativo")),
+                "uf_referencia": cfg.get("minha_uf"),
+                "total_servicos": svcs_resp.get("total", len(itens)),
+                "alertas_abertos": svcs_resp.get("alertas_abertos", 0),
+                "por_categoria": por_cat,
+                "servicos": itens,
+            }
+
+        # modo == "alertas" (padrão)
+        resumo_dev = ravi.device_status_summary()
+        alertas_raw = ravi.device_alerts()
+        lista_alertas = []
+        for a in (alertas_raw.get("alerts") or []):
+            if not isinstance(a, dict):
+                continue
+            if termo:
+                hay = normalizar(
+                    f"{a.get('device_name', '')} {a.get('device_ip', '')} "
+                    f"{a.get('sensor_name', '')} {a.get('type_text', '')} {a.get('tag', '')}"
+                )
+                if termo not in hay:
+                    continue
+            lista_alertas.append({
+                "id": a.get("id"),
+                "data": a.get("date"),
+                "dispositivo": a.get("device_name"),
+                "ip": a.get("device_ip"),
+                "sensor": a.get("sensor_name"),
+                "tipo": a.get("type_text"),
+                "tag": a.get("tag"),
+                "mensagens": (a.get("messages") or [])[:2],
+            })
+        return {
+            "ok": True,
+            "modo": "alertas",
+            "total_dispositivos": resumo_dev.get("total_devices", 0),
+            "total_sensores": resumo_dev.get("total_sensors", 0),
+            "contagem_sensores": resumo_dev.get("status_counts") or {},
+            "total_alertas_ativos": alertas_raw.get("active_count", len(lista_alertas)),
+            "total_filtrado": len(lista_alertas),
+            "alertas": lista_alertas[:limite],
+        }
+
+
 def _ler_ultimas_linhas(caminho: Path, max_bytes: int = 131_072) -> list[str]:
     """Lê apenas o trecho final de arquivos de log grandes sem carregá-los inteiros na RAM."""
     if not caminho.exists():
@@ -1837,6 +2367,8 @@ _HANDLERS = {
     "ravicor_consultar": _tool_ravicor_consultar,
     "ravicor_olts": _tool_ravicor_olts,
     "ravicor_flow": _tool_ravicor_flow,
+    "ravicor_concentradoras": _tool_ravicor_concentradoras,
+    "ravicor_infra_servicos": _tool_ravicor_infra_servicos,
     "noc_saude_e_logs": _tool_noc_saude_e_logs,
 }
 
@@ -1927,6 +2459,32 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
             f"Flow {dados.get('trafego_in', '-')} IN · "
             f"{dados.get('anomalias_ativas_total', 0)} anomalias · "
             f"{dados.get('eventos_ddos_ativos', 0)} eventos DDoS ativos"
+        )
+    if nome == "ravicor_concentradoras":
+        m = dados.get("modo")
+        if m == "usuario":
+            return f"{dados.get('total_encontrados', 0)} sessão(ões) localizada(s) para {dados.get('username_buscado', '?')}"
+        if m == "offline":
+            return f"{dados.get('total_offline_filtrado', 0)} usuários PPPoE offline"
+        return (
+            f"{dados.get('total_concentradoras', 0)} BRAS · "
+            f"{dados.get('usuarios_online', 0)} online / {dados.get('usuarios_offline', 0)} offline"
+        )
+    if nome == "ravicor_infra_servicos":
+        m = dados.get("modo")
+        if m == "dispositivo":
+            return f"{dados.get('total_dispositivos', 1)} dispositivo(s) detalhado(s) no Ravicor"
+        if m == "topologia":
+            return f"{dados.get('total_grupos', 0)} grupos · {len(dados.get('sensores_com_falha') or [])} sensor(es) com falha"
+        if m == "ipdocs_rbl":
+            return f"{dados.get('total_blocos', 0)} blocos CIDR · {dados.get('total_ips_em_rbl_servidor', 0)} IPs em RBL"
+        if m == "dns":
+            return f"DNS Unbound + {len(dados.get('dominios_autoritativos') or [])} domínios autoritativos"
+        if m == "servicos":
+            return f"{dados.get('total_servicos', 0)} serviços monitorados ({dados.get('alertas_abertos', 0)} alertas)"
+        return (
+            f"{dados.get('total_dispositivos', 0)} dispositivos · "
+            f"{dados.get('total_alertas_ativos', 0)} alertas ativos"
         )
     if nome == "noc_saude_e_logs":
         return f"{len(dados.get('envios_recentes') or [])} lotes recentes do webhook"

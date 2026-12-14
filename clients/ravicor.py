@@ -73,6 +73,27 @@ class RavicorClient:
             raise ValueError("Resposta inválida da API Ravicor: esperado um objeto JSON.")
         return resultado
 
+    def _call_get(self, action: str, operation: Optional[str] = None, **extra_params: Any) -> dict[str, Any]:
+        """Faz chamada GET com token seguro no header Bearer (usado por endpoints como concentradora)."""
+        params: dict[str, Any] = {"action": action}
+        if operation:
+            params["operation"] = operation
+        for k, v in extra_params.items():
+            if v is not None:
+                params[k] = v
+
+        response = self._session.get(
+            self.url,
+            params=params,
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        resultado = response.json()
+        if not isinstance(resultado, dict):
+            raise ValueError("Resposta inválida da API Ravicor: esperado um objeto JSON.")
+        return resultado
+
     def get_capabilities(self) -> dict[str, Any]:
         """Consulta permissões e operações liberadas para a chave atual."""
         res = self._call("capabilities")
@@ -100,10 +121,120 @@ class RavicorClient:
         """Obtém os detalhes de um dispositivo específico."""
         return self._call("dispositivo", "get_device", id=device_id)
 
+    def device_status_summary(self) -> dict[str, Any]:
+        """Resumo consolidado dos dispositivos e sensores monitorados no Ravicor."""
+        return self._call("dispositivo", "status_summary")
+
+    def device_alerts(self) -> dict[str, Any]:
+        """Lista alertas ativos dos sensores de dispositivos no Ravicor."""
+        return self._call("dispositivo", "alerts")
+
+    def device_search(self, query: str) -> dict[str, Any]:
+        """Busca grupos, dispositivos e sensores no Ravicor por trecho (>= 2 chars)."""
+        q = (query or "").strip()
+        if len(q) < 2:
+            raise ValueError("A busca de dispositivos no Ravicor exige ao menos 2 caracteres.")
+        return self._call("dispositivo", "search", query=q)
+
+    def device_list_sensors(self, device_id: int) -> list[dict[str, Any]]:
+        """Lista todos os sensores e leituras atuais de um dispositivo específico."""
+        res = self._call("dispositivo", "list_sensors", device_id=int(device_id))
+        sensores = res.get("sensors", [])
+        return sensores if isinstance(sensores, list) else []
+
+    def device_topology(self) -> dict[str, Any]:
+        """Obtém a topologia hierárquica de grupos, dispositivos e sensores."""
+        res = self._call("dispositivo", "topology")
+        return res.get("topology", res)
+
     def list_concentradoras(self) -> list[dict[str, Any]]:
         """Lista as concentradoras cadastradas no Ravicor."""
         res = self._call("concentradora", "list")
         return res.get("data", res.get("concentradoras", []))
+
+    def concentradora_statistics(self) -> dict[str, Any]:
+        """Estatísticas globais de concentradoras e sessões PPPoE online/offline."""
+        res = self._call_get("concentradora", "statistics")
+        return res.get("data", res)
+
+    def concentradora_get(self, concentradora_id: int) -> dict[str, Any]:
+        """Detalhes de configuração e sincronização de uma concentradora."""
+        res = self._call_get("concentradora", "get", id=int(concentradora_id))
+        return res.get("data", res)
+
+    def concentradora_users(self, concentradora_id: int, status: str = "offline") -> list[dict[str, Any]]:
+        """Lista sessões PPPoE de uma concentradora filtradas por status (offline/online/all)."""
+        st = (status or "offline").strip().lower()
+        if st not in {"offline", "online", "all"}:
+            st = "offline"
+        res = self._call_get("concentradora", "get_users", id=int(concentradora_id), status=st)
+        dados = res.get("data", [])
+        return dados if isinstance(dados, list) else []
+
+    def concentradora_user_details(self, username: str, concentradora_id: int) -> dict[str, Any]:
+        """Detalhes atuais da sessão PPPoE (IP, VLAN, tráfego, ping, jitter, packet_loss)."""
+        return self._call_get(
+            "concentradora",
+            "get_user_details",
+            username=username.strip(),
+            concentradora_id=int(concentradora_id),
+        )
+
+    def concentradora_user_history(self, username: str, concentradora_id: int) -> dict[str, Any]:
+        """Histórico de sessões e tráfego do usuário PPPoE na concentradora."""
+        return self._call_get(
+            "concentradora",
+            "get_user_history",
+            username=username.strip(),
+            concentradora_id=int(concentradora_id),
+        )
+
+    # ------------------------------------------------------------------
+    # Serviços (Downdetector), IP Docs (RBL) e DNS (v7.2 — somente leitura)
+    # ------------------------------------------------------------------
+
+    def services_list(self) -> dict[str, Any]:
+        """Lista os serviços externos monitorados (downdetector privado) e contagem de alertas."""
+        return self._call("services", "list")
+
+    def services_config(self) -> dict[str, Any]:
+        """Configuração regional/UF do monitoramento de serviços."""
+        res = self._call("services", "config_get")
+        return res.get("data", res)
+
+    def ipdocs_list(self) -> dict[str, Any]:
+        """Lista blocos CIDR cadastrados no IP Docs com ocupação e contagem de IPs em RBL."""
+        return self._call("ipdocs", "list")
+
+    def ipdocs_ips(self, bloco_id: int) -> list[dict[str, Any]]:
+        """Lista os IPs de um bloco CIDR no IP Docs (inclui flag ``em_rbl``)."""
+        res = self._call("ipdocs", "ips", bloco_id=int(bloco_id))
+        dados = res.get("data", [])
+        return dados if isinstance(dados, list) else []
+
+    def ipdocs_ip_get(self, ip_id: int) -> dict[str, Any]:
+        """Detalhes de um IP específico no IP Docs (status, criticidade, notas, RBL)."""
+        res = self._call("ipdocs", "ip_get", id=int(ip_id))
+        return res.get("data", res)
+
+    def dns_recursive(self) -> dict[str, Any]:
+        """Métricas do DNS recursivo (Unbound: QPS, cache hit, latência, blocklists)."""
+        res = self._call("dns", "recursive")
+        return res.get("recursive", res)
+
+    def dns_authoritative(self) -> dict[str, Any]:
+        """Domínios e registros do DNS autoritativo no Ravicor."""
+        return self._call("dns", "authoritative")
+
+    def dns_search_subdomain(self, domain: str, subdomain: str, record_type: str = "A") -> dict[str, Any]:
+        """Busca um registro/subdomínio específico no DNS autoritativo."""
+        return self._call(
+            "dns",
+            "search_subdomain",
+            domain=domain.strip(),
+            subdomain=subdomain.strip(),
+            type=record_type.strip().upper() or "A",
+        )
 
     # ------------------------------------------------------------------
     # OLTs & ONTs (v7.2 — somente leitura)

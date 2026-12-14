@@ -924,3 +924,110 @@ def test_ravicor_flow_ferramenta_resumo_filtra_ativas_e_formata_bps():
         assert d["ultimos_eventos_ddos"][0]["pico_bps"] == "1.20 Gbps"
         assert d["ultimos_eventos_ddos"][0]["pico_pps"] == "300.0 kpps"
         assert "55.00 Gbps" in resumo
+
+
+def test_ravicor_concentradoras_resumo_usuario_e_offline():
+    from noc.ferramentas_noc import executar_ferramenta
+
+    fake_ravi = MagicMock()
+    fake_ravi.__enter__.return_value = fake_ravi
+    fake_ravi.list_concentradoras.return_value = [
+        {"id": 2, "nome": "LAB-BRAS-01", "ip": "198.51.100.3", "status_descricao": "Normal", "ultima_sincronizacao": "2026-12-14 10:40:00"}
+    ]
+    fake_ravi.concentradora_statistics.return_value = {
+        "total_concentradoras": 1,
+        "total_usuarios_pppoe": 1000,
+        "usuarios_online": 980,
+        "usuarios_offline": 20,
+        "top_concentradoras": [{"id": 2, "nome": "LAB-BRAS-01", "usuarios_online": 980}],
+    }
+    fake_ravi.concentradora_user_details.side_effect = lambda u, cid: (
+        {
+            "success": True,
+            "data": {
+                "concentradora_id": cid,
+                "concentradora_nome": "LAB-BRAS-01",
+                "username": u,
+                "status": "online",
+                "ip": "100.64.0.10",
+                "vlan": "100",
+                "download_bytes": 500_000_000,
+                "upload_bytes": 120_000_000,
+                "ping_ms": 4.2,
+                "jitter_ms": 0.5,
+                "packet_loss": 0.0,
+                "linkdown_count": 1,
+                "data_desconexao": None,
+            },
+        }
+        if u == "cli_lab@fibraplus"
+        else {"success": False}
+    )
+    fake_ravi.concentradora_user_history.return_value = {"success": True, "data": [{"inicio": "2026-12-14 08:00:00"}]}
+    fake_ravi.concentradora_users.return_value = [
+        {"username": "cli_off@fibraplus", "ip": "100.64.0.11", "vlan": "101", "data_desconexao": "2026-12-14 09:00:00", "download_bytes": 1000, "upload_bytes": 500}
+    ]
+
+    with patch("clients.ravicor.RavicorClient", return_value=fake_ravi):
+        ok1, raw1, res1 = executar_ferramenta("ravicor_concentradoras", {"modo": "resumo"})
+        assert ok1 is True
+        assert json.loads(raw1)["usuarios_online"] == 980
+        assert "980 online" in res1
+
+        ok2, raw2, _ = executar_ferramenta("ravicor_concentradoras", {"modo": "usuario", "username": "cli_lab"})
+        assert ok2 is True
+        d2 = json.loads(raw2)
+        assert d2["total_encontrados"] == 1
+        assert d2["sessoes"][0]["ping_ms"] == 4.2
+        assert d2["sessoes"][0]["download"] == "500.0 MB"
+
+        ok3, raw3, _ = executar_ferramenta("ravicor_concentradoras", {"modo": "offline", "termo": "cli_off"})
+        assert ok3 is True
+        assert json.loads(raw3)["total_offline_filtrado"] == 1
+
+
+def test_ravicor_infra_servicos_alertas_ipdocs_dns_e_servicos():
+    from noc.ferramentas_noc import executar_ferramenta
+
+    fake_ravi = MagicMock()
+    fake_ravi.__enter__.return_value = fake_ravi
+    fake_ravi.device_status_summary.return_value = {"total_devices": 50, "total_sensors": 500, "status_counts": {"ok": 490, "critical": 10}}
+    fake_ravi.device_alerts.return_value = {
+        "active_count": 1,
+        "alerts": [{"id": 1, "date": "2026-12-14 10:00:00", "device_name": "LAB-SW01", "device_ip": "198.51.100.1", "sensor_name": "Ping", "type_text": "Offline", "tag": "ping", "messages": ["Sem resposta"]}],
+    }
+    fake_ravi.ipdocs_list.return_value = {
+        "success": True, "total": 1, "ips_em_rbl": 1,
+        "data": [{"id": 1, "nome": "LAB-AS", "bloco": "203.0.113.0", "mascara": "24", "total_ips": 256, "ips_usados": 10, "ocupacao": 3.9, "ultima_verificacao": "2026-12-14 06:00:00"}],
+    }
+    fake_ravi.ipdocs_ips.return_value = [
+        {"id": 7, "ip": "203.0.113.5", "em_rbl": 1, "status": "ativo", "criticidade": "alta", "hostname": "mail.example", "uso": "cgnat"},
+        {"id": 8, "ip": "203.0.113.6", "em_rbl": 0, "status": "ativo", "criticidade": "baixa", "hostname": "", "uso": ""},
+    ]
+    fake_ravi.ipdocs_ip_get.return_value = {"id": 7, "endereco_ip": "203.0.113.5", "em_rbl": 1}
+    fake_ravi.dns_recursive.return_value = {"service_status": {"unbound_active": True}, "current_metrics": {"queries_per_second": 25.0}}
+    fake_ravi.dns_authoritative.return_value = {
+        "servico": "unbound",
+        "authoritative": [{"domain": "example.net.br", "dnssec": {"keytag": ""}, "entries": [{"name": "ns1", "type": "A", "value": "203.0.113.10"}]}],
+    }
+    fake_ravi.services_list.return_value = {
+        "success": True, "ativo": 1, "total": 2, "alertas_abertos": 3,
+        "data": [{"id": 1, "nome": "PIX Exemplo", "categoria": "Pagamentos", "slug": "pix"}],
+    }
+    fake_ravi.services_config.return_value = {"minha_uf": "MS"}
+
+    with patch("clients.ravicor.RavicorClient", return_value=fake_ravi):
+        ok1, raw1, _ = executar_ferramenta("ravicor_infra_servicos", {"modo": "alertas"})
+        assert ok1 is True and json.loads(raw1)["total_alertas_ativos"] == 1
+
+        ok2, raw2, _ = executar_ferramenta("ravicor_infra_servicos", {"modo": "ipdocs_rbl", "ip": "203.0.113.5"})
+        assert ok2 is True
+        d2 = json.loads(raw2)
+        assert d2["detalhe_ip"]["endereco_ip"] == "203.0.113.5"
+        assert d2["total_filtrado"] == 1
+
+        ok3, raw3, _ = executar_ferramenta("ravicor_infra_servicos", {"modo": "dns"})
+        assert ok3 is True and json.loads(raw3)["recursivo_status"]["unbound_active"] is True
+
+        ok4, raw4, _ = executar_ferramenta("ravicor_infra_servicos", {"modo": "servicos", "termo": "pix"})
+        assert ok4 is True and json.loads(raw4)["servicos"][0]["slug"] == "pix"
