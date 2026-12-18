@@ -1542,3 +1542,75 @@ table.noc-table td.mono {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* Utilitários de layout e painéis rápidos */
+.btn-xs {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.quick-subhead {
+  margin: 10px 0 6px;
+  font-size: 13px;
+}
+
+.quick-subhead-lg {
+  margin-top: 12px;
+}
+
+.quick-strip {
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.quick-strip-flex {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.quick-detail-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+}
+
+.text-ok-bold {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.m-0 {
+  margin: 0;
+}
+
+.mt-8 {
+  margin-top: 8px;
+}
+
+.kpi-val-sm {
+  font-size: 14px;
+}
+
+.kpi-val-md {
+  font-size: 15px;
+}
+
+.kpi-sub {
+  margin-top: 3px;
+  text-transform: none;
+}

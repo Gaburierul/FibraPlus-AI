@@ -44,8 +44,7 @@ Este é o cérebro automatizado do NOC da FibraPlus. O sistema lê alertas caót
    ZABBIX_TIMEOUT_S=15
    RAVICOR_TIMEOUT_S=15
    MESSAGING_TIMEOUT_S=20
-   # Compatibilidade temporária; prefira tokens distintos por origem.
-   WEBHOOK_TOKEN=
+   # Tokens distintos e obrigatórios por origem do webhook.
    RAVI_WEBHOOK_TOKEN=token_aleatorio_exclusivo_do_ravi
    ZABBIX_WEBHOOK_TOKEN=token_aleatorio_exclusivo_do_zabbix
    NOC_WEBHOOK_MAX_BODY_BYTES=1048576
@@ -88,7 +87,7 @@ Em modo real, a documentação interativa do FastAPI fica desativada. O endpoint
 
 Antes da chamada ao Gemini, `NOC_AI_REDACT_DATA=true` (padrão) substitui equipamento, site, IP e identificadores de interface por rótulos temporários, além de mascarar IPs, e-mails e telefones reconhecidos no texto. Descrições livres ainda podem conter nomes que não pareçam identificadores; revise os campos do alerta e não envie informação confidencial a uma API sem confirmar o regime de privacidade da conta. Quando a IA cita um rótulo pseudonimizado válido, a mensagem interna traduz o sinal citado de volta ao valor do alerta.
 
-Use `RAVI_WEBHOOK_TOKEN` e `ZABBIX_WEBHOOK_TOKEN` diferentes. O Ravi pode continuar enviando o token pela query string se não aceitar cabeçalho; nesse caso, o segredo pode aparecer em URLs registradas pelo cliente ou pelo túnel. Durante a migração, o servidor aceita os tokens por origem e o antigo `WEBHOOK_TOKEN`. Gere dois valores novos localmente com `python -c "import secrets; print(secrets.token_urlsafe(32))"`, salve-os no `.env` e configure o Ravi como `https://<dominio-do-tunel>/ravi/webhook?token=<RAVI_WEBHOOK_TOKEN>`. Reinicie webhook e poller; o poller passa a usar `ZABBIX_WEBHOOK_TOKEN`. Depois de atualizar e testar o Ravi, remova `WEBHOOK_TOKEN` do `.env` e reinicie o servidor para invalidar o segredo antigo.
+Use `RAVI_WEBHOOK_TOKEN` e `ZABBIX_WEBHOOK_TOKEN` diferentes (obrigatórios). O Ravi pode enviar o token pela query string se não aceitar cabeçalho; nesse caso, o segredo pode aparecer em URLs registradas pelo cliente ou pelo túnel. Gere dois valores novos localmente com `python -c "import secrets; print(secrets.token_urlsafe(32))"`, salve-os no `.env` e configure o Ravi como `https://<dominio-do-tunel>/ravi/webhook?token=<RAVI_WEBHOOK_TOKEN>`. O poller e o script do Zabbix usam `ZABBIX_WEBHOOK_TOKEN` no cabeçalho `X-Webhook-Token`.
 
 Para exibir horário nos alertas do Ravi, inclua no payload a data e hora do evento (`data`/`timestamp`, `event_date` + `event_time` ou a data no texto da mensagem). Para mostrar duração, envie `event_duration`/`duration` ou os horários de início e resolução. O sistema não estima duração quando esses dados não chegam.
 

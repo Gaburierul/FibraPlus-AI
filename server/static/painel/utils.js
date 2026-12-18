@@ -1,0 +1,196 @@
+"use strict";
+
+/* Utilitários puros e renderizador Markdown do Painel NOC FibraPlus. */
+(function (ns) {
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function nomeModeloCurto(id) {
+    if (!id) return "Hydrogen";
+    if (id.includes("neon")) return "Neon";
+    if (id.includes("hydrogen")) return "Hydrogen";
+    return id;
+  }
+
+  function fmtBrl(valor) {
+    const num = Number(valor || 0);
+    return "R$ " + num.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtDataCurta(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function fmtBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  }
+
+  function slugArquivo(texto) {
+    return String(texto || "verificacao")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48) || "verificacao";
+  }
+
+  /* Renderizador Markdown seguro (com escape prévio de HTML e suporte a tabelas) */
+  function renderMarkdown(raw) {
+    const texto = String(raw || "").replace(/\r\n/g, "\n");
+    const codeBlocks = [];
+    const semBlocos = texto.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`);
+      return `\u0000CODEBLOCK_${idx}\u0000`;
+    });
+
+    function inline(s) {
+      let out = esc(s);
+      out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+      out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:]|$)/g, "$1<em>$2</em>");
+      return out;
+    }
+
+    const lines = semBlocos.split("\n");
+    const html = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trim = line.trim();
+
+      if (!trim) {
+        i++;
+        continue;
+      }
+
+      if (/^\u0000CODEBLOCK_\d+\u0000$/.test(trim)) {
+        const idx = Number(trim.match(/\d+/)[0]);
+        html.push(codeBlocks[idx]);
+        i++;
+        continue;
+      }
+
+      // Separador horizontal (---, ***, ___)
+      if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trim)) {
+        html.push("<hr />");
+        i++;
+        continue;
+      }
+
+      // Cabeçalhos
+      const hm = trim.match(/^(#{1,4})\s+(.+)$/);
+      if (hm) {
+        const lvl = hm[1].length;
+        html.push(`<h${lvl}>${inline(hm[2])}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      // Tabela Markdown (preservando pipes escapados \| dentro de células)
+      if (trim.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const parseRow = (r) => {
+          const sent = "\u0000PIPE\u0000";
+          return r
+            .trim()
+            .replace(/\\\|/g, sent)
+            .replace(/^\|/, "")
+            .replace(/\|$/, "")
+            .split("|")
+            .map((c) => c.replace(new RegExp(sent, "g"), "|").trim());
+        };
+        const headers = parseRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim().includes("|") && !lines[i].trim().startsWith("#")) {
+          rows.push(parseRow(lines[i]));
+          i++;
+        }
+        const th = headers.map((h) => `<th>${inline(h)}</th>`).join("");
+        const trs = rows
+          .map((r) => `<tr>${headers.map((_, ci) => `<td>${inline(r[ci] || "")}</td>`).join("")}</tr>`)
+          .join("");
+        html.push(`<div class="table-wrap"><table class="noc-table"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>`);
+        continue;
+      }
+
+      // Citação
+      if (trim.startsWith(">")) {
+        const qLines = [];
+        while (i < lines.length && lines[i].trim().startsWith(">")) {
+          qLines.push(inline(lines[i].trim().replace(/^>\s?/, "")));
+          i++;
+        }
+        html.push(`<blockquote>${qLines.join("<br />")}</blockquote>`);
+        continue;
+      }
+
+      // Lista não ordenada
+      if (/^[-*•]\s+/.test(trim)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+          items.push(`<li>${inline(lines[i].trim().replace(/^[-*•]\s+/, ""))}</li>`);
+          i++;
+        }
+        html.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
+
+      // Lista ordenada
+      if (/^\d+\.\s+/.test(trim)) {
+        const items = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(`<li>${inline(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
+          i++;
+        }
+        html.push(`<ol>${items.join("")}</ol>`);
+        continue;
+      }
+
+      // Parágrafo
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(?:-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
+        !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+        !/^[-*•]\s+/.test(lines[i].trim()) &&
+        !/^\d+\.\s+/.test(lines[i].trim()) &&
+        !lines[i].trim().startsWith(">") &&
+        !/^\u0000CODEBLOCK_\d+\u0000$/.test(lines[i].trim())
+      ) {
+        pLines.push(inline(lines[i].trim()));
+        i++;
+      }
+      html.push(`<p>${pLines.join("<br />")}</p>`);
+    }
+
+    return html.join("\n");
+  }
+
+
+  ns.utils = {
+    esc,
+    nomeModeloCurto,
+    fmtBrl,
+    fmtDataCurta,
+    fmtBytes,
+    slugArquivo,
+    renderMarkdown,
+  };
+})(window.NocPainel = window.NocPainel || {});

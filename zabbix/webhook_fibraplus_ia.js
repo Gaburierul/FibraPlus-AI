@@ -3,7 +3,7 @@
 //
 // Parâmetros do tipo de mídia (Nome -> Valor):
 //   url                  http://127.0.0.1:8089/zabbix/webhook
-//   token                <mesmo valor de WEBHOOK_TOKEN no .env>
+//   token                <mesmo valor de ZABBIX_WEBHOOK_TOKEN no .env>
 //   event_id             {EVENT.ID}
 //   event_value          {EVENT.VALUE}
 //   event_update_status  {EVENT.UPDATE.STATUS}

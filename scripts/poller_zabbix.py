@@ -209,7 +209,7 @@ def validar_config(url: str, token: str) -> None:
     if not url.rstrip("/").endswith("/zabbix/webhook"):
         raise ValueError("URL do webhook deve terminar em /zabbix/webhook")
     if not token.strip():
-        raise ValueError("ZABBIX_WEBHOOK_TOKEN ou WEBHOOK_TOKEN ausente no .env")
+        raise ValueError("ZABBIX_WEBHOOK_TOKEN ausente no .env")
 
 
 def confirmar_modo_teste(url: str, permitir_real: bool) -> None:
@@ -357,7 +357,7 @@ def main() -> int:
     if not 1 <= args.limite <= 10000:
         parser.error("--limite deve estar entre 1 e 10000")
 
-    token = os.getenv("ZABBIX_WEBHOOK_TOKEN", "").strip() or os.getenv("WEBHOOK_TOKEN", "").strip()
+    token = os.getenv("ZABBIX_WEBHOOK_TOKEN", "").strip()
     try:
         validar_config(args.url, token)
         confirmar_modo_teste(args.url, args.permitir_envio_real)

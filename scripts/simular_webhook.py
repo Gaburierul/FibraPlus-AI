@@ -83,7 +83,7 @@ def main() -> int:
         print("O webhook não está em MODO_TESTE=true; simulação cancelada para evitar envio real.", file=sys.stderr)
         return 1
 
-    token = os.getenv("ZABBIX_WEBHOOK_TOKEN") or os.getenv("WEBHOOK_TOKEN", "")
+    token = os.getenv("ZABBIX_WEBHOOK_TOKEN", "").strip()
     if not token:
         print("ZABBIX_WEBHOOK_TOKEN ausente no .env", file=sys.stderr)
         return 1

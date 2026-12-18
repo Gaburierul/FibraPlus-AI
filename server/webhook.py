@@ -12,7 +12,6 @@ Executar (na pasta do projeto):
 Variáveis de ambiente (.env) — ver README, seção "Webhook":
     RAVI_WEBHOOK_TOKEN     segredo Ravi; query string permanece aceita quando necessário
     ZABBIX_WEBHOOK_TOKEN   segredo Zabbix; enviado no cabeçalho X-Webhook-Token
-    WEBHOOK_TOKEN          fallback legado enquanto as origens migram para segredos distintos
     NOC_WEBHOOK_MAX_BODY_BYTES limite de corpo JSON (padrão 1 MiB)
     MODO_TESTE             "true" (padrão) só registra; "false" envia ao mensageiro configurado
     DEBOUNCE_SILENCIO_S    segundos sem alerta novo para fechar o lote (padrão 45)
@@ -122,13 +121,10 @@ def _int_env(nome: str, padrao: int, minimo: int, maximo: int) -> int:
     return valor
 
 
-TOKEN_LEGADO = os.getenv("WEBHOOK_TOKEN", "").strip()
-RAVI_WEBHOOK_TOKENS = tuple(dict.fromkeys(
-    token for token in (os.getenv("RAVI_WEBHOOK_TOKEN", "").strip(), TOKEN_LEGADO) if token
-))
-ZABBIX_WEBHOOK_TOKENS = tuple(dict.fromkeys(
-    token for token in (os.getenv("ZABBIX_WEBHOOK_TOKEN", "").strip(), TOKEN_LEGADO) if token
-))
+_RAVI_TOKEN = os.getenv("RAVI_WEBHOOK_TOKEN", "").strip()
+_ZABBIX_TOKEN = os.getenv("ZABBIX_WEBHOOK_TOKEN", "").strip()
+RAVI_WEBHOOK_TOKENS = (_RAVI_TOKEN,) if _RAVI_TOKEN else ()
+ZABBIX_WEBHOOK_TOKENS = (_ZABBIX_TOKEN,) if _ZABBIX_TOKEN else ()
 MAX_WEBHOOK_BODY_BYTES = _int_env("NOC_WEBHOOK_MAX_BODY_BYTES", 1_048_576, 1_024, 10_485_760)
 MODO_TESTE = _bool_env("MODO_TESTE", True)
 USAR_IA = _bool_env("NOC_USAR_IA", True)
@@ -148,8 +144,7 @@ SEVERIDADE_MINIMA = int(_sev) if _sev else None
 
 if not RAVI_WEBHOOK_TOKENS or not ZABBIX_WEBHOOK_TOKENS:
     raise RuntimeError(
-        "Defina RAVI_WEBHOOK_TOKEN e ZABBIX_WEBHOOK_TOKEN no .env; "
-        "WEBHOOK_TOKEN permanece disponível como fallback temporário."
+        "Defina RAVI_WEBHOOK_TOKEN e ZABBIX_WEBHOOK_TOKEN no .env."
     )
 if not MODO_TESTE:
     if MENSAGEIRO not in {"telegram", "evolution"}:
