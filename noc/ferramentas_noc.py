@@ -220,6 +220,8 @@ ROTULOS_FERRAMENTAS: dict[str, str] = {
     "ravicor_flow": "Analisando tráfego, anomalias e eventos Anti-DDoS no Ravicor Flow",
     "ravicor_concentradoras": "Consultando concentradoras BNG e sessões PPPoE no Ravicor",
     "ravicor_infra_servicos": "Consultando sensores, RBL, DNS e serviços no Ravicor",
+    "smartolt_olts": "Consultando OLTs, quedas de PON e sinais no SmartOLT",
+    "smartolt_onu": "Consultando ONU específica e histórico no SmartOLT",
     "noc_saude_e_logs": "Verificando saúde do NOC e logs recentes do webhook",
 }
 
@@ -756,10 +758,149 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
+        "name": "smartolt_olts",
+        "description": (
+            "Consulta infraestrutura GPON/OLT no SmartOLT (estritamente somente leitura, com cache e proteção de cota). "
+            "Use 'resumo' para visão geral de quedas de PON (pré-agrupadas por LOS/energia/offline + CTOs) e "
+            "uptime/temperatura/tensão/bateria das OLTs; 'outages' para focar apenas nas quedas ativas; "
+            "'olt' para detalhar 1 OLT (portas PON, uplinks, placas e quedas); 'sinal_baixo' para listar ONUs "
+            "paginadas em sinal critical/warning; 'offline' para listar ONUs paginadas em los/pwrfail/offline; "
+            "'nao_configuradas' para ONUs pendentes de autorização; e 'cota' (0 requisições HTTP) para ver o saldo "
+            "de requisições/cache restante."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {
+                    "type": "string",
+                    "enum": ["resumo", "outages", "olt", "sinal_baixo", "offline", "nao_configuradas", "cota"],
+                    "description": "Tipo de consulta no SmartOLT (padrão 'resumo').",
+                },
+                "olt": {
+                    "type": "string",
+                    "description": "Nome exato, trecho ou ID da OLT (aceita sem acento).",
+                },
+                "board": {
+                    "type": "string",
+                    "description": "Board/slot opcional para filtrar em 'sinal_baixo' ou 'offline' (exige 'olt').",
+                },
+                "port": {
+                    "type": "string",
+                    "description": "Porta PON opcional para filtrar em 'sinal_baixo' ou 'offline' (exige 'olt' e 'board').",
+                },
+                "zona": {
+                    "type": "string",
+                    "description": "Nome da zona opcional para filtrar em 'sinal_baixo' ou 'offline'.",
+                },
+                "odb": {
+                    "type": "string",
+                    "description": "Nome da caixa/splitter (ODB/CTO) opcional em 'sinal_baixo' ou 'offline'.",
+                },
+                "nivel": {
+                    "type": "string",
+                    "enum": ["critical", "warning", "very_good"],
+                    "description": "Nível de sinal em modo='sinal_baixo' (padrão 'critical').",
+                },
+                "causa": {
+                    "type": "string",
+                    "description": "Filtro em modo='offline': 'los', 'pwrfail', 'offline' ou combinação separada por vírgula.",
+                },
+                "incluir_placas": {
+                    "type": "boolean",
+                    "description": "Em modo='olt', inclui placas/slots (cache 30 min). Padrão false para economizar cota.",
+                },
+                "incluir_uplinks": {
+                    "type": "boolean",
+                    "description": "Em modo='olt', inclui portas de uplink (cache 3 min). Padrão true.",
+                },
+                "somente_com_problema": {
+                    "type": "boolean",
+                    "description": "Em modo='olt', prioriza PONs com ONUs offline ou status Down. Padrão false.",
+                },
+                "pagina": {
+                    "type": "integer",
+                    "description": "Página (1..N) para modos paginados ('sinal_baixo', 'offline'). Padrão 1.",
+                },
+                "limite": {
+                    "type": "integer",
+                    "description": "Máximo de itens retornados (padrão 25, máx 60).",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "smartolt_onu",
+        "description": (
+            "Consulta e depura ONU específica no SmartOLT (estritamente somente leitura, sanitizada LGPD). "
+            "Prefira 'buscar' (paginado no banco, 1 chamada), 'detalhes' (config/perfis no banco) e "
+            "'historico' (disponibilidade % e transições LOS/power_fail/offline lidas do banco, até 365 dias). "
+            "ATENÇÃO DE COTA: use 'tempo_real' APENAS para depurar 1 única ONU sob demanda — NUNCA chame em loop "
+            "para múltiplas ONUs. Para 'mac' (search_by_mac), o parâmetro 'olt' é obrigatório."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {
+                    "type": "string",
+                    "enum": ["buscar", "detalhes", "historico", "tempo_real", "mac"],
+                    "description": "Operação sobre ONU no SmartOLT (padrão 'buscar').",
+                },
+                "external_id": {
+                    "type": "string",
+                    "description": "unique_external_id da ONU no SmartOLT (preferencial em detalhes/historico/tempo_real).",
+                },
+                "sn": {
+                    "type": "string",
+                    "description": "Número de série (SN) da ONU (ex.: 'ZTEG...', 'HWTC...').",
+                },
+                "nome": {
+                    "type": "string",
+                    "description": "Nome/login/identificador da ONU em modo='buscar'.",
+                },
+                "termo": {
+                    "type": "string",
+                    "description": "Termo livre opcional em modo='buscar' (se parecer SN busca por sn; senão por name).",
+                },
+                "mac": {
+                    "type": "string",
+                    "description": "Endereço MAC (12 hex) em modo='mac' (exige 'olt').",
+                },
+                "olt": {
+                    "type": "string",
+                    "description": "Nome ou ID da OLT (opcional em 'buscar'; obrigatório em 'mac').",
+                },
+                "board": {"type": "string", "description": "Slot/board opcional em 'buscar'."},
+                "port": {"type": "string", "description": "Porta PON opcional em 'buscar'."},
+                "zona": {"type": "string", "description": "Zona opcional em 'buscar'."},
+                "odb": {"type": "string", "description": "Splitter/CTO (ODB) opcional em 'buscar'."},
+                "vlan": {"type": "string", "description": "VLAN opcional em 'buscar'."},
+                "data_inicio": {
+                    "type": "string",
+                    "description": "Em modo='historico', data inicial YYYY-MM-DD (deixe vazio para últimas 24h).",
+                },
+                "data_fim": {
+                    "type": "string",
+                    "description": "Em modo='historico', data final YYYY-MM-DD (obrigatório junto com data_inicio).",
+                },
+                "incluir_completo": {
+                    "type": "boolean",
+                    "description": "Em modo='tempo_real', quando true consulta também a saída CLI completa (~5s, cache 90s).",
+                },
+                "limite": {
+                    "type": "integer",
+                    "description": "Máximo de itens em modo='buscar' (padrão 20, máx 50).",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
         "name": "noc_saude_e_logs",
         "description": (
             "Consulta o histórico recente do servidor webhook do NOC (logs/envios.jsonl e logs/webhook.log) "
-            "e opcionalmente testa a conectividade atual com Zabbix e IXC."
+            "e opcionalmente testa a conectividade atual com Zabbix, IXC e Ravicor (SmartOLT exibe apenas "
+            "status de configuração e cota local, sem disparar heartbeat)."
         ),
         "parameters": {
             "type": "object",
@@ -2273,6 +2414,448 @@ def _tool_ravicor_infra_servicos(args: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+def _resolver_olt_smartolt(cli: Any, alvo: str) -> dict[str, Any] | None:
+    termo = (alvo or "").strip()
+    if not termo:
+        return None
+    olts = cli.listar_olts()
+    if termo.isdigit():
+        for o in olts:
+            if str(o.get("id")) == termo:
+                return o
+    t_norm = normalizar(termo)
+    for o in olts:
+        if normalizar(str(o.get("name") or "")) == t_norm:
+            return o
+    parciais = [o for o in olts if t_norm and t_norm in normalizar(str(o.get("name") or ""))]
+    if parciais:
+        parciais.sort(key=lambda o: len(str(o.get("name") or "")))
+        return parciais[0]
+    return None
+
+
+def _achatar_outages_smartolt(dados: dict[str, Any], filtro_olt_norm: str = "", limite: int = 40) -> dict[str, Any]:
+    resumo_causas: dict[str, dict[str, int]] = {}
+    pons_ativas: list[dict[str, Any]] = []
+    for sec in dados.get("sections") or []:
+        if not isinstance(sec, dict):
+            continue
+        causa = str(sec.get("key") or "unknown").lower()
+        resumo_causas[causa] = {
+            "pons": int(sec.get("pon_count") or 0),
+            "assinantes": int(sec.get("subscribers") or 0),
+        }
+        for grp in sec.get("groups") or []:
+            if not isinstance(grp, dict):
+                continue
+            for p in grp.get("pons") or []:
+                if not isinstance(p, dict):
+                    continue
+                olt_nome = str(p.get("olt_name") or "")
+                if filtro_olt_norm and filtro_olt_norm not in normalizar(olt_nome):
+                    continue
+                pons_ativas.append({
+                    "causa": causa,
+                    "olt_id": p.get("olt_id"),
+                    "olt_name": olt_nome,
+                    "pon": f"{p.get('board', '?')}/{p.get('port', '?')}",
+                    "zona": p.get("zone_name") or grp.get("sublabel") or "",
+                    "descricao": p.get("pon_description") or grp.get("label") or "",
+                    "total_onus": int(p.get("total_onus") or 0),
+                    "los": int(p.get("los_count") or 0),
+                    "power_fail": int(p.get("power_count") or 0),
+                    "offline": int(p.get("offline_count") or 0),
+                    "odb_count": int(p.get("odb_count") or 0),
+                    "odb_names": str(p.get("odb_names") or p.get("odb_name") or "")[:180],
+                    "desde": p.get("latest_status_change") or grp.get("since") or "",
+                })
+    stale = dados.get("stale") if isinstance(dados.get("stale"), dict) else {}
+    return {
+        "total_pons_outage": int(dados.get("total_pons") or len(pons_ativas)),
+        "por_causa": resumo_causas,
+        "pons": pons_ativas[:limite],
+        "stale_pons_mais_7d": int(stale.get("pon_count") or 0),
+        "stale_assinantes_mais_7d": int(stale.get("subscribers") or 0),
+        "unreachable_olts": dados.get("unreachable_olts") or [],
+        "expired_olts": dados.get("expired_olts") or [],
+    }
+
+
+def _resumir_onu_smartolt(o: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "external_id": o.get("unique_external_id"),
+        "sn": o.get("sn"),
+        "nome": o.get("name"),
+        "olt_id": o.get("olt_id"),
+        "olt": o.get("olt_name"),
+        "pon": f"{o.get('board', '?')}/{o.get('port', '?')}",
+        "onu": o.get("onu"),
+        "zona": o.get("zone_name"),
+        "odb": o.get("odb_name"),
+        "odb_port": o.get("odb_port"),
+        "modelo": o.get("onu_type_name"),
+        "status": o.get("status"),
+        "admin_status": o.get("administrative_status"),
+        "ultima_mudanca": o.get("last_status_change"),
+        "signal": o.get("signal"),
+        "signal_1310": o.get("signal_1310"),
+        "signal_1490": o.get("signal_1490"),
+        "modo": o.get("mode"),
+        "wan_mode": o.get("wan_mode"),
+        "username": o.get("username"),
+    }
+
+
+def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
+    from clients.smartolt import SmartOLTClient, obter_telemetria_smartolt
+
+    modo = str(args.get("modo") or "resumo").strip().lower()
+    if modo not in {"resumo", "outages", "olt", "sinal_baixo", "offline", "nao_configuradas", "cota"}:
+        modo = "resumo"
+
+    if modo == "cota":
+        return {"ok": True, "modo": "cota", "cota": obter_telemetria_smartolt()}
+
+    olt_alvo = str(args.get("olt") or "").strip()
+    limite = max(1, min(int(args.get("limite", 25)), 60))
+    pagina = max(1, int(args.get("pagina", 1)))
+
+    with SmartOLTClient() as so:
+        olt_obj: dict[str, Any] | None = None
+        if olt_alvo:
+            olt_obj = _resolver_olt_smartolt(so, olt_alvo)
+            if olt_obj is None and modo in {"olt", "sinal_baixo", "offline"}:
+                if olt_alvo.isdigit():
+                    olt_obj = {"id": olt_alvo, "name": olt_alvo}
+                else:
+                    return {
+                        "ok": False,
+                        "erro": f"OLT '{olt_alvo}' não encontrada no SmartOLT.",
+                        "cota": so.telemetria(),
+                    }
+
+        if modo == "outages":
+            oid = olt_obj["id"] if olt_obj else None
+            bruto = so.obter_outages_pon(olt_id=oid)
+            res = _achatar_outages_smartolt(
+                bruto,
+                filtro_olt_norm="" if oid else normalizar(olt_alvo),
+                limite=limite,
+            )
+            return {"ok": True, "modo": "outages", **res, "meta": bruto.get("meta"), "cota": so.telemetria()}
+
+        if modo == "resumo":
+            olts_cat = so.listar_olts()
+            up_res = so.obter_olts_uptime_e_temperatura()
+            out_res = so.obter_outages_pon()
+            mapa_up = {str(u.get("olt_id")): u for u in (up_res.get("olts") or []) if u.get("olt_id") is not None}
+            filtro_norm = normalizar(olt_alvo)
+            olts_out: list[dict[str, Any]] = []
+            em_bateria: list[str] = []
+            expiradas: list[str] = []
+            for o in olts_cat:
+                oid = str(o.get("id") or "")
+                nome = str(o.get("name") or "")
+                if filtro_norm and filtro_norm not in normalizar(nome):
+                    continue
+                up = mapa_up.get(oid, {})
+                pstate = up.get("power_state")
+                if pstate == "on_battery":
+                    em_bateria.append(nome or oid)
+                if o.get("subscription_expired"):
+                    expiradas.append(nome or oid)
+                olts_out.append({
+                    "id": oid,
+                    "name": nome,
+                    "hardware": o.get("olt_hardware_version"),
+                    "subscription_expired": bool(o.get("subscription_expired")),
+                    "uptime": up.get("uptime"),
+                    "env_temp": up.get("env_temp"),
+                    "voltage": up.get("voltage"),
+                    "power_state": pstate,
+                })
+            outages = _achatar_outages_smartolt(out_res, filtro_olt_norm=filtro_norm, limite=limite)
+            return {
+                "ok": True,
+                "modo": "resumo",
+                "total_olts": len(olts_out),
+                "total_olts_rede": len(olts_cat),
+                "olts_em_bateria": em_bateria,
+                "olts_assinatura_vencida": expiradas,
+                "olts": olts_out[:60],
+                "outages": outages,
+                "cota": so.telemetria(),
+            }
+
+        if modo == "olt":
+            if not olt_obj:
+                return {"ok": False, "erro": "Informe o parâmetro 'olt' (nome ou ID) para modo='olt'."}
+            oid = str(olt_obj["id"])
+            uptime = so.obter_olt_uptime_e_temperatura(oid)
+            pons = so.obter_portas_pon_olt(oid)
+            out_res = so.obter_outages_pon(oid)
+            uplinks = so.obter_uplinks_olt(oid) if bool(args.get("incluir_uplinks", True)) else []
+            placas = so.obter_placas_olt(oid) if bool(args.get("incluir_placas", False)) else []
+
+            total_onus = sum(int(p.get("onus_count") or 0) for p in pons)
+            online_onus = sum(int(p.get("online_onus_count") or 0) for p in pons)
+            pons_filtradas = pons
+            if bool(args.get("somente_com_problema", False)):
+                pons_filtradas = [
+                    p for p in pons
+                    if str(p.get("operational_status") or "").lower() != "up"
+                    or int(p.get("onus_count") or 0) > int(p.get("online_onus_count") or 0)
+                ]
+            pons_filtradas = sorted(
+                pons_filtradas,
+                key=lambda p: -(int(p.get("onus_count") or 0) - int(p.get("online_onus_count") or 0)),
+            )
+            return {
+                "ok": True,
+                "modo": "olt",
+                "olt": olt_obj,
+                "saude": uptime,
+                "totais_pon": {
+                    "portas_pon": len(pons),
+                    "total_onus": total_onus,
+                    "online_onus": online_onus,
+                    "offline_onus": max(0, total_onus - online_onus),
+                },
+                "portas_pon": pons_filtradas[:limite],
+                "uplinks": uplinks[:30],
+                "placas": placas[:30],
+                "outages": _achatar_outages_smartolt(out_res, limite=25),
+                "cota": so.telemetria(),
+            }
+
+        if modo == "nao_configuradas":
+            oid = olt_obj["id"] if olt_obj else None
+            bruto = so.listar_onus_nao_configuradas(olt_id=oid)
+            mapa_nomes = {str(o.get("id")): o.get("name") for o in so.listar_olts()}
+            itens = []
+            for u in bruto.get("onus") or []:
+                item = dict(u)
+                item["olt_name"] = mapa_nomes.get(str(u.get("olt_id")), str(u.get("olt_id") or ""))
+                itens.append(item)
+            return {
+                "ok": True,
+                "modo": "nao_configuradas",
+                "total": len(itens),
+                "onus": itens[:limite],
+                "expired_olts": bruto.get("expired_olts") or [],
+                "meta": bruto.get("meta"),
+                "cota": so.telemetria(),
+            }
+
+        # sinal_baixo / offline — SEMPRE paginado via get_all_onus_details
+        comuns: dict[str, Any] = {
+            "page": pagina,
+            "page_size": limite,
+            "olt_id": olt_obj["id"] if olt_obj else None,
+            "board": args.get("board"),
+            "port": args.get("port"),
+            "zone": args.get("zona") or args.get("zone"),
+            "odb": args.get("odb"),
+        }
+        if modo == "sinal_baixo":
+            nivel = str(args.get("nivel") or "critical").strip().lower()
+            if nivel not in {"critical", "warning", "very_good"}:
+                nivel = "critical"
+            bruto = so.listar_onus(signal=nivel, **comuns)
+            return {
+                "ok": True,
+                "modo": "sinal_baixo",
+                "nivel": nivel,
+                "page": bruto["page"],
+                "total_pages": bruto["total_pages"],
+                "total_items": bruto["total_items"],
+                "onus": [_resumir_onu_smartolt(o) for o in bruto["onus"]],
+                "expired_olts": bruto.get("expired_olts") or [],
+                "meta": bruto.get("meta"),
+                "cota": so.telemetria(),
+            }
+
+        causa = str(args.get("causa") or "los,pwrfail,offline").strip().lower()
+        bruto = so.listar_onus(status=causa, **comuns)
+        return {
+            "ok": True,
+            "modo": "offline",
+            "causa": causa,
+            "page": bruto["page"],
+            "total_pages": bruto["total_pages"],
+            "total_items": bruto["total_items"],
+            "onus": [_resumir_onu_smartolt(o) for o in bruto["onus"]],
+            "expired_olts": bruto.get("expired_olts") or [],
+            "meta": bruto.get("meta"),
+            "cota": so.telemetria(),
+        }
+
+
+def _parece_serial_onu(texto: str) -> bool:
+    limpo = (texto or "").strip()
+    if len(limpo) < 8 or len(limpo) > 20 or " " in limpo:
+        return False
+    return bool(limpo[:4].isalpha() and any(c.isdigit() for c in limpo[4:])) or (
+        len(limpo) in {12, 16} and all(c in "0123456789abcdefABCDEF" for c in limpo)
+    )
+
+
+def _resolver_external_id_onu(so: Any, args: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    eid = str(args.get("external_id") or "").strip()
+    if eid:
+        return eid, None
+    sn = str(args.get("sn") or "").strip()
+    if not sn:
+        termo = str(args.get("termo") or "").strip()
+        if termo and _parece_serial_onu(termo):
+            sn = termo
+    if sn:
+        achados = so.listar_onus(page=1, page_size=5, sn=sn)
+        onus = achados.get("onus") or []
+        if onus:
+            return str(onus[0].get("unique_external_id") or ""), onus[0]
+        por_sn = so.buscar_onu_por_sn(sn)
+        onus_sn = por_sn.get("onus") or []
+        if onus_sn:
+            return str(onus_sn[0].get("unique_external_id") or ""), onus_sn[0]
+    nome = str(args.get("nome") or args.get("termo") or "").strip()
+    if nome:
+        achados = so.listar_onus(page=1, page_size=5, name=nome)
+        onus = achados.get("onus") or []
+        if len(onus) == 1:
+            return str(onus[0].get("unique_external_id") or ""), onus[0]
+    return None, None
+
+
+def _tool_smartolt_onu(args: dict[str, Any]) -> dict[str, Any]:
+    from clients.smartolt import SmartOLTClient
+
+    modo = str(args.get("modo") or "buscar").strip().lower()
+    if modo not in {"buscar", "detalhes", "historico", "tempo_real", "mac"}:
+        modo = "buscar"
+    limite = max(1, min(int(args.get("limite", 20)), 50))
+    olt_alvo = str(args.get("olt") or "").strip()
+
+    with SmartOLTClient() as so:
+        olt_obj = _resolver_olt_smartolt(so, olt_alvo) if olt_alvo else None
+        oid = olt_obj["id"] if olt_obj else (olt_alvo if olt_alvo.isdigit() else None)
+
+        if modo == "mac":
+            mac = str(args.get("mac") or args.get("termo") or "").strip()
+            if not mac:
+                return {"ok": False, "erro": "Informe o endereço 'mac' para modo='mac'."}
+            if not oid:
+                return {
+                    "ok": False,
+                    "erro": "Por proteção de cota do SmartOLT, informe também 'olt' (nome ou ID) ao buscar por MAC.",
+                }
+            res = so.buscar_onu_por_mac(mac, oid)
+            return {"ok": True, "modo": "mac", **res, "cota": so.telemetria()}
+
+        if modo == "buscar":
+            sn = str(args.get("sn") or "").strip() or None
+            eid = str(args.get("external_id") or "").strip() or None
+            nome = str(args.get("nome") or "").strip() or None
+            termo = str(args.get("termo") or "").strip()
+            if termo and not (sn or eid or nome):
+                if _parece_serial_onu(termo):
+                    sn = termo
+                else:
+                    nome = termo
+            zona = str(args.get("zona") or args.get("zone") or "").strip() or None
+            odb = str(args.get("odb") or "").strip() or None
+            vlan = str(args.get("vlan") or "").strip() or None
+            if not any((sn, eid, nome, oid, zona, odb, vlan, args.get("board"), args.get("port"))):
+                return {
+                    "ok": False,
+                    "erro": "Informe ao menos um filtro (termo, sn, external_id, nome, olt, zona, odb ou vlan).",
+                }
+            bruto = so.listar_onus(
+                page=1,
+                page_size=limite,
+                olt_id=oid,
+                board=args.get("board"),
+                port=args.get("port"),
+                zone=zona,
+                odb=odb,
+                sn=sn,
+                external_id=eid,
+                name=nome,
+                vlan=vlan,
+            )
+            return {
+                "ok": True,
+                "modo": "buscar",
+                "total_items": bruto["total_items"],
+                "onus": [_resumir_onu_smartolt(o) for o in bruto["onus"]],
+                "expired_olts": bruto.get("expired_olts") or [],
+                "meta": bruto.get("meta"),
+                "cota": so.telemetria(),
+            }
+
+        eid_resolvido, _ = _resolver_external_id_onu(so, args)
+        if not eid_resolvido:
+            return {
+                "ok": False,
+                "erro": (
+                    "ONU não localizada de forma única. Informe 'external_id' ou 'sn' "
+                    "(ou use modo='buscar' primeiro para obter o external_id exato)."
+                ),
+                "cota": so.telemetria(),
+            }
+
+        if modo == "detalhes":
+            det = so.obter_onu_detalhes(eid_resolvido)
+            perfis = {}
+            try:
+                perfis = so.obter_perfis_velocidade_onu(eid_resolvido)
+            except Exception:  # noqa: BLE001
+                perfis = {}
+            return {
+                "ok": True,
+                "modo": "detalhes",
+                "external_id": eid_resolvido,
+                "onu": det,
+                "perfis_velocidade": perfis,
+                "cota": so.telemetria(),
+            }
+
+        if modo == "historico":
+            hist = so.obter_historico_status_onu(
+                eid_resolvido,
+                data_inicio=args.get("data_inicio"),
+                data_fim=args.get("data_fim"),
+            )
+            return {"ok": True, "modo": "historico", **hist, "cota": so.telemetria()}
+
+        # tempo_real — leitura AO VIVO para 1 única ONU (com cache 60-90s e semáforo)
+        st = so.obter_onu_status_ao_vivo(eid_resolvido)
+        sig = so.obter_onu_sinal_ao_vivo(eid_resolvido)
+        saida: dict[str, Any] = {
+            "ok": True,
+            "modo": "tempo_real",
+            "external_id": eid_resolvido,
+            "status_ao_vivo": {
+                "onu_status": st.get("onu_status"),
+                "last_status_change": st.get("last_status_change"),
+                "meta": st.get("meta"),
+            },
+            "sinal_ao_vivo": {
+                "onu_signal": sig.get("onu_signal"),
+                "onu_signal_value": sig.get("onu_signal_value"),
+                "onu_signal_1310": sig.get("onu_signal_1310"),
+                "onu_signal_1490": sig.get("onu_signal_1490"),
+                "meta": sig.get("meta"),
+            },
+        }
+        if bool(args.get("incluir_completo", False)):
+            full = so.obter_onu_status_completo_ao_vivo(eid_resolvido)
+            saida["status_completo_cli"] = full.get("full_status_info")
+            saida["meta_completo"] = full.get("meta")
+        saida["cota"] = so.telemetria()
+        return saida
+
+
 def _ler_ultimas_linhas(caminho: Path, max_bytes: int = 131_072) -> list[str]:
     """Lê apenas o trecho final de arquivos de log grandes sem carregá-los inteiros na RAM."""
     if not caminho.exists():
@@ -2348,6 +2931,35 @@ def _tool_noc_saude_e_logs(args: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             apis["ravicor"] = {"ok": False, "erro": str(exc)[:180]}
 
+        # SmartOLT: NUNCA dispara heartbeat (get_olts) em health check — reporta só config e cota local.
+        try:
+            from clients.smartolt import obter_telemetria_smartolt, smartolt_configurado
+            tel = obter_telemetria_smartolt()
+            if smartolt_configurado():
+                apis["smartolt"] = {
+                    "ok": int(tel.get("cooldown_ativo_s") or 0) == 0,
+                    "configurado": True,
+                    "modo": "sem_heartbeat",
+                    "host": tel.get("host"),
+                    "chamadas_ultima_hora": tel.get("chamadas_ultima_hora", 0),
+                    "limite_local_hora": tel.get("limite_local_hora"),
+                    "chamadas_economizadas_cache": tel.get("chamadas_economizadas_cache", 0),
+                    "x_ratelimit_remaining": tel.get("x_ratelimit_remaining"),
+                    "x_ratelimit_limit": tel.get("x_ratelimit_limit"),
+                    "cooldown_ativo_s": tel.get("cooldown_ativo_s", 0),
+                    "cooldown_motivo": tel.get("cooldown_motivo"),
+                    "ultimo_sucesso_em": tel.get("ultimo_sucesso_em"),
+                    "ultimo_erro": tel.get("ultimo_erro"),
+                }
+            else:
+                apis["smartolt"] = {
+                    "ok": False,
+                    "configurado": False,
+                    "erro": "SmartOLT não configurado no .env (defina SMARTOLT_SUBDOMAIN/BASE_URL e SMARTOLT_API_KEY).",
+                }
+        except Exception as exc:  # noqa: BLE001
+            apis["smartolt"] = {"ok": False, "erro": str(exc)[:180]}
+
         resultado["conectividade_apis"] = apis
 
     return resultado
@@ -2369,6 +2981,8 @@ _HANDLERS = {
     "ravicor_flow": _tool_ravicor_flow,
     "ravicor_concentradoras": _tool_ravicor_concentradoras,
     "ravicor_infra_servicos": _tool_ravicor_infra_servicos,
+    "smartolt_olts": _tool_smartolt_olts,
+    "smartolt_onu": _tool_smartolt_onu,
     "noc_saude_e_logs": _tool_noc_saude_e_logs,
 }
 
@@ -2486,6 +3100,36 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
             f"{dados.get('total_dispositivos', 0)} dispositivos · "
             f"{dados.get('total_alertas_ativos', 0)} alertas ativos"
         )
+    if nome == "smartolt_olts":
+        m = dados.get("modo")
+        if m == "cota":
+            c = dados.get("cota") or {}
+            return f"Cota SmartOLT: {c.get('chamadas_ultima_hora', 0)}/{c.get('limite_local_hora', '?')} req/h (cache={c.get('chamadas_economizadas_cache', 0)})"
+        if m == "outages":
+            return f"{dados.get('total_pons_outage', 0)} PON(s) em queda ativa no SmartOLT"
+        if m == "olt":
+            t = dados.get("totais_pon") or {}
+            return f"{(dados.get('olt') or {}).get('name', '?')}: {t.get('online_onus', 0)}/{t.get('total_onus', 0)} ONUs online"
+        if m == "nao_configuradas":
+            return f"{dados.get('total', 0)} ONU(s) aguardando autorização"
+        if m in {"sinal_baixo", "offline"}:
+            return f"{len(dados.get('onus') or [])} de {dados.get('total_items', 0)} ONUs ({m})"
+        out = dados.get("outages") or {}
+        return f"{dados.get('total_olts', 0)} OLTs · {out.get('total_pons_outage', 0)} PON(s) em queda ativa"
+    if nome == "smartolt_onu":
+        m = dados.get("modo")
+        if m == "buscar":
+            return f"{len(dados.get('onus') or [])} ONU(s) localizada(s) no SmartOLT"
+        if m == "historico":
+            pct = (dados.get("summary") or {}).get("online_percent")
+            return f"Histórico {dados.get('external_id', '?')}: {pct}% online"
+        if m == "tempo_real":
+            st = (dados.get("status_ao_vivo") or {}).get("onu_status")
+            sig = (dados.get("sinal_ao_vivo") or {}).get("onu_signal_1310")
+            return f"Ao vivo {dados.get('external_id', '?')}: {st} ({sig or '-'})"
+        if m == "mac":
+            return f"{len(dados.get('matches') or [])} correspondência(s) para MAC {dados.get('mac_address', '?')}"
+        return f"Detalhes da ONU {dados.get('external_id', '?')}"
     if nome == "noc_saude_e_logs":
         return f"{len(dados.get('envios_recentes') or [])} lotes recentes do webhook"
     return "Consulta concluída"

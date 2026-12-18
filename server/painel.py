@@ -31,6 +31,7 @@ if str(RAIZ) not in sys.path:
 
 load_dotenv(RAIZ / ".env")
 
+from clients.smartolt import smartolt_configurado  # noqa: E402
 from noc.agente_investigacao import (  # noqa: E402
     MODELOS_DISPONIVEIS,
     MODELO_CHAT_PADRAO,
@@ -127,6 +128,7 @@ async def obter_config() -> dict[str, Any]:
             "zabbix": bool(os.getenv("ZABBIX_URL") and os.getenv("ZABBIX_TOKEN")),
             "ixc": bool(os.getenv("IXC_BASE_URL") and os.getenv("IXC_API_HASH")),
             "ravicor": bool(os.getenv("RAVICOR_URL") and os.getenv("RAVICOR_TOKEN")),
+            "smartolt": smartolt_configurado(),
             "gemini": bool(os.getenv("GEMINI_CHAT_API_KEY") or os.getenv("GEMINI_API_KEY")),
         },
     }
@@ -400,6 +402,41 @@ async def rapido_ravicor_rede(
     if termo.strip():
         args_infra["termo"] = termo.strip()
     return await asyncio.to_thread(_executar_rapido_json, "ravicor_infra_servicos", args_infra)
+
+
+@app.get("/api/rapido/smartolt")
+async def rapido_smartolt(
+    modo: str = Query(
+        default="resumo",
+        pattern="^(resumo|outages|olt|sinal_baixo|offline|nao_configuradas|buscar|historico|tempo_real|cota)$",
+    ),
+    olt: str = Query(default="", max_length=100),
+    termo: str = Query(default="", max_length=120),
+    external_id: str = Query(default="", max_length=120),
+    nivel: str = Query(default="critical", pattern="^(critical|warning|very_good)$"),
+    pagina: int = Query(default=1, ge=1, le=200),
+    incluir_completo: bool = Query(default=False),
+) -> JSONResponse:
+    if modo in {"buscar", "historico", "tempo_real"}:
+        args_onu: dict[str, Any] = {"modo": modo, "limite": 30}
+        if external_id.strip():
+            args_onu["external_id"] = external_id.strip()
+        if termo.strip():
+            args_onu["termo"] = termo.strip()
+        if olt.strip():
+            args_onu["olt"] = olt.strip()
+        if modo == "tempo_real" and incluir_completo:
+            args_onu["incluir_completo"] = True
+        return await asyncio.to_thread(_executar_rapido_json, "smartolt_onu", args_onu)
+
+    args_olt: dict[str, Any] = {"modo": modo, "limite": 40, "pagina": pagina}
+    if olt.strip():
+        args_olt["olt"] = olt.strip()
+    elif termo.strip():
+        args_olt["olt"] = termo.strip()
+    if modo == "sinal_baixo":
+        args_olt["nivel"] = nivel
+    return await asyncio.to_thread(_executar_rapido_json, "smartolt_olts", args_olt)
 
 
 # ---------------------------------------------------------------------------

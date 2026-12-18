@@ -252,6 +252,7 @@
         ["zabbix", "Zabbix"],
         ["ixc", "IXC"],
         ["ravicor", "Ravicor"],
+        ["smartolt", "SmartOLT"],
       ];
       el.statusIntegracoes.innerHTML = nomes
         .map(
@@ -794,6 +795,60 @@
         if (e.key === "Enter") rodarRavi();
       };
       rodarRavi();
+    } else if (modo === "smartolt") {
+      el.quickPanelTitle.textContent = "SmartOLT — Quedas PON, OLTs e ONUs (Sem IA)";
+      el.quickPanelSub.textContent = "Consulta direta somente leitura com cache em memória e proteção de cota (sem polling automático).";
+      el.quickPanelControls.innerHTML = `
+        <div class="quick-subtabs" id="q-so-tabs">
+          <button class="filter-pill active" data-somodo="resumo" type="button">Quedas &amp; OLTs</button>
+          <button class="filter-pill" data-somodo="sinal_baixo" type="button">Sinal Crítico</button>
+          <button class="filter-pill" data-somodo="offline" type="button">ONUs Offline</button>
+          <button class="filter-pill" data-somodo="nao_configuradas" type="button">Não Configuradas</button>
+          <button class="filter-pill" data-somodo="buscar" type="button">Buscar ONU</button>
+        </div>
+        <select class="quick-select hidden" id="q-so-nivel" aria-label="Nível de sinal">
+          <option value="critical">Sinal Crítico</option>
+          <option value="warning">Sinal Alerta (Warning)</option>
+        </select>
+        <input class="quick-input" id="q-so-termo" placeholder="Filtrar por nome ou ID da OLT (opcional)..." />
+        <button class="btn-primary btn-sm" id="q-so-go" type="button">Atualizar</button>`;
+      let soModo = "resumo";
+      const inpTermo = document.getElementById("q-so-termo");
+      const selNivel = document.getElementById("q-so-nivel");
+      const btnGo = document.getElementById("q-so-go");
+      const atualizarControlesSo = () => {
+        selNivel.classList.toggle("hidden", soModo !== "sinal_baixo");
+        if (soModo === "buscar") {
+          inpTermo.placeholder = "Digite serial (SN), nome/login ou external_id da ONU...";
+          btnGo.textContent = "Buscar";
+        } else {
+          inpTermo.placeholder = "Filtrar por nome ou ID da OLT (opcional)...";
+          btnGo.textContent = "Atualizar";
+        }
+      };
+      const rodarSo = () => executarQuickSmartOlt(soModo);
+      el.quickPanelControls.querySelectorAll("[data-somodo]").forEach((btn) => {
+        btn.onclick = () => {
+          soModo = btn.dataset.somodo;
+          el.quickPanelControls.querySelectorAll("[data-somodo]").forEach((b) =>
+            b.classList.toggle("active", b.dataset.somodo === soModo)
+          );
+          atualizarControlesSo();
+          if (soModo === "buscar" && !inpTermo.value.trim()) {
+            el.quickPanelBody.innerHTML = `<div class="live-status" style="color:var(--text-muted);">Informe o serial (SN), nome/login ou external_id de uma ONU e clique em <strong>Buscar</strong> (nenhuma requisição foi disparada ainda).</div>`;
+            inpTermo.focus();
+            return;
+          }
+          rodarSo();
+        };
+      });
+      selNivel.onchange = rodarSo;
+      btnGo.onclick = rodarSo;
+      inpTermo.onkeydown = (e) => {
+        if (e.key === "Enter") rodarSo();
+      };
+      atualizarControlesSo();
+      rodarSo();
     } else if (modo === "plantao") {
       el.quickPanelTitle.textContent = "Relatórios de Plantão (Sem IA)";
       el.quickPanelSub.textContent = "Passagem de turno 08h–18h (Diurno) e 18h–08h (Noturno) direto do Zabbix, com download em .md e PDF.";
@@ -937,7 +992,18 @@
       const zbx = apis.zabbix || {};
       const ixc = apis.ixc || {};
       const ravi = apis.ravicor || {};
+      const so = apis.smartolt || {};
       state.quickPromptContext = "Verifique a saúde geral do NOC, conectividade das APIs e os últimos envios do webhook.";
+
+      let soBadge = `<span class="badge badge-warn">Não configurada</span>`;
+      if (so.configurado) {
+        if (Number(so.cooldown_ativo_s || 0) > 0) {
+          soBadge = `<span class="badge badge-danger">Pausa · ${esc(so.cooldown_ativo_s)}s</span>`;
+        } else {
+          const rem = so.x_ratelimit_remaining != null ? ` · rest. ${esc(so.x_ratelimit_remaining)}/${esc(so.x_ratelimit_limit ?? "?")}` : "";
+          soBadge = `<span class="badge badge-ok">Ativa · sem heartbeat${rem}</span>`;
+        }
+      }
 
       const envios = (d.envios_recentes || []).slice().reverse();
       const rows = envios.length
@@ -967,6 +1033,10 @@
           <div class="kpi-card">
             <span class="kpi-label">API Ravicor (Leitura)</span>
             <span class="kpi-val" style="font-size:14px;">${ravi.ok ? `<span class="badge badge-ok">Online · ${ravi.latencia_ms} ms</span>` : `<span class="badge badge-danger">Indisponível</span>`}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">API SmartOLT (Leitura)</span>
+            <span class="kpi-val" style="font-size:14px;">${soBadge}</span>
           </div>
         </div>
         <div class="table-wrap">
@@ -1563,6 +1633,221 @@
           <thead><tr><th>Data</th><th>Dispositivo</th><th>Sensor</th><th>Tipo</th><th>Detalhe</th></tr></thead>
           <tbody>${aRows || '<tr><td colspan="5">Nenhum alerta de sensor para este filtro.</td></tr>'}</tbody>
         </table></div>`;
+    } catch (err) {
+      el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
+    }
+  }
+
+  /* ---------------------------------------------------------------------- */
+  function renderBannerCotaSmartOlt(cota, meta, avisosExtra = []) {
+    const c = cota || {};
+    const partes = [
+      `Cota local: ${esc(c.chamadas_ultima_hora ?? 0)}/${esc(c.limite_local_hora ?? 950)} req/h`,
+      `Cache economizou: ${esc(c.chamadas_economizadas_cache ?? 0)}`,
+    ];
+    if (c.x_ratelimit_remaining != null) {
+      partes.push(`Servidor restante: ${esc(c.x_ratelimit_remaining)}/${esc(c.x_ratelimit_limit ?? "?")}`);
+    }
+    if (meta && meta.from_cache) {
+      partes.push(meta.stale ? `Origem: cache stale (${esc(meta.cache_age_s ?? 0)}s)` : `Origem: cache (${esc(meta.cache_age_s ?? 0)}s)`);
+    }
+    const alertas = [];
+    if (Number(c.cooldown_ativo_s || 0) > 0) {
+      alertas.push(`Pausa de proteção ativa (${esc(c.cooldown_ativo_s)}s — ${esc(c.cooldown_motivo || "rate limit")})`);
+    }
+    if (meta && meta.aviso) alertas.push(esc(meta.aviso));
+    avisosExtra.forEach((a) => {
+      if (a) alertas.push(esc(a));
+    });
+    const alertaHtml = alertas.length
+      ? `<div style="margin-top:4px;color:var(--warn);font-weight:600;">⚠ ${alertas.join(" · ")}</div>`
+      : "";
+    return `<div style="margin-bottom:10px;padding:7px 10px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--border);font-size:12px;color:var(--text-muted);">${partes.join(" · ")}${alertaHtml}</div>`;
+  }
+
+  async function carregarDetalheOnuSmartOlt(modo, externalId, destinoEl) {
+    if (!destinoEl || !externalId) return;
+    destinoEl.innerHTML = `<div class="live-status" style="margin-top:8px;"><span class="spinner"></span>${modo === "tempo_real" ? "Consultando sinal/status ao vivo direto na OLT (1 ONU)..." : "Carregando histórico 24h do banco SmartOLT..."}</div>`;
+    try {
+      const resp = await fetch(`/api/rapido/smartolt?modo=${encodeURIComponent(modo)}&external_id=${encodeURIComponent(externalId)}`);
+      const d = await resp.json();
+      if (!d.ok) throw new Error(d.erro || "Falha ao consultar ONU");
+      if (modo === "historico") {
+        const s = d.summary || {};
+        const sec = s.seconds || {};
+        const fmtMin = (v) => `${Math.round(Number(v || 0) / 60)} min`;
+        destinoEl.innerHTML = `
+          <div style="margin-top:10px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);font-size:12.5px;">
+            <strong>Histórico (${esc(d.from || "24h")} → ${esc(d.to || "agora")}) — <span class="mono">${esc(externalId)}</span></strong>
+            <div style="margin-top:4px;">Online: <strong>${esc(s.online_percent ?? "-")}%</strong> · Interrupções: <strong>${esc(s.interruptions ?? 0)}</strong> · LOS: ${fmtMin(sec.los)} · Energia: ${fmtMin(sec.power_fail)} · Offline: ${fmtMin(sec.offline)}</div>
+          </div>`;
+        return;
+      }
+      const st = d.status_ao_vivo || {};
+      const sig = d.sinal_ao_vivo || {};
+      destinoEl.innerHTML = `
+        <div style="margin-top:10px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);font-size:12.5px;">
+          <strong>Leitura ao vivo (cache 60s) — <span class="mono">${esc(externalId)}</span></strong>
+          <div style="margin-top:4px;">Status: <span class="badge ${String(st.onu_status || "").toLowerCase() === "online" ? "badge-ok" : "badge-danger"}">${esc(st.onu_status || "-")}</span> · Última mudança: <span class="mono">${esc(st.last_status_change || "-")}</span> · Sinal: <strong>${esc(sig.onu_signal || "-")}</strong> (<span class="mono">${esc(sig.onu_signal_1310 || "-")} / ${esc(sig.onu_signal_1490 || "-")}</span>)</div>
+        </div>`;
+    } catch (err) {
+      destinoEl.innerHTML = `<div class="error-banner" style="margin-top:8px;">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function executarQuickSmartOlt(modo = "resumo") {
+    const termo = (document.getElementById("q-so-termo")?.value || "").trim();
+    const nivel = document.getElementById("q-so-nivel")?.value || "critical";
+    if (modo === "buscar" && !termo) {
+      el.quickPanelBody.innerHTML = `<div class="live-status" style="color:var(--text-muted);">Informe o serial (SN), nome/login ou external_id para buscar no SmartOLT.</div>`;
+      return;
+    }
+    el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consultando SmartOLT (${esc(modo)})...</div>`;
+    try {
+      const qs = new URLSearchParams({ modo });
+      if (termo) qs.set(modo === "buscar" ? "termo" : "olt", termo);
+      if (modo === "sinal_baixo") qs.set("nivel", nivel);
+      const resp = await fetch(`/api/rapido/smartolt?${qs.toString()}`);
+      const d = await resp.json();
+      if (!d.ok) throw new Error(d.erro || "Falha ao consultar SmartOLT");
+
+      state.quickPromptContext = `Analise os dados do SmartOLT (aba=${modo}${termo ? `, filtro=${termo}` : ""}) e destaque os principais pontos de atenção operacional para o NOC.`;
+      const avisos = [];
+      if ((d.olts_assinatura_vencida || []).length) {
+        avisos.push(`OLTs com assinatura vencida: ${d.olts_assinatura_vencida.join(", ")}`);
+      }
+      if ((d.expired_olts || []).length) {
+        avisos.push(`OLTs omitidas por assinatura vencida: ${d.expired_olts.map((x) => x.olt_name || x.olt_id).join(", ")}`);
+      }
+      const banner = renderBannerCotaSmartOlt(d.cota, d.meta, avisos);
+
+      if (modo === "resumo") {
+        const out = d.outages || {};
+        const pons = out.pons || [];
+        const pc = out.por_causa || {};
+        const losTot = Number((pc.los || {}).pons ?? 0);
+        const losParc = Number((pc.partial_los || {}).pons ?? 0);
+        const pwrTot = Number((pc.power || {}).pons ?? 0);
+        const badgeCausa = (c) => (c === "los" ? "badge-danger" : "badge-warn");
+        const labelCausa = (c) => String(c || "").replace(/_/g, " ").toUpperCase();
+        const outRows = pons
+          .map(
+            (p) => `<tr>
+              <td><span class="badge ${badgeCausa(p.causa)}">${esc(labelCausa(p.causa))}</span></td>
+              <td class="mono">${esc(p.olt_name)}</td>
+              <td class="mono">PON ${esc(p.pon)}</td>
+              <td>${esc(p.zona || p.descricao || "-")}</td>
+              <td class="mono">${esc(p.los)} LOS / ${esc(p.power_fail)} PWR / ${esc(p.offline)} OFF</td>
+              <td class="mono">${esc(p.odb_count || 0)}${p.odb_names ? ` (${esc(p.odb_names.slice(0, 42))})` : ""}</td>
+              <td class="mono">${esc(p.desde || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        const oltRows = (d.olts || [])
+          .map((o) => {
+            const pwr = o.power_state === "on_battery"
+              ? `<span class="badge badge-danger">Bateria</span>`
+              : o.power_state === "normal"
+                ? `<span class="badge badge-ok">Normal</span>`
+                : "-";
+            return `<tr>
+              <td class="mono">${esc(o.name)}${o.subscription_expired ? ' <span class="badge badge-warn">Vencida</span>' : ""}</td>
+              <td>${esc(o.hardware || "-")}</td>
+              <td class="mono">${esc(o.uptime || "-")}</td>
+              <td class="mono">${esc(o.env_temp || "-")}</td>
+              <td class="mono">${o.voltage != null ? `${esc(o.voltage)} V` : "-"}</td>
+              <td>${pwr}</td>
+            </tr>`;
+          })
+          .join("");
+        const staleNota = Number(out.stale_pons_mais_7d || 0) > 0
+          ? ` <span style="font-size:12px;color:var(--text-muted);">(+${esc(out.stale_pons_mais_7d)} PONs caídas há &gt;7 dias separadas)</span>`
+          : "";
+        el.quickPanelBody.innerHTML = `${banner}
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">OLTs</span><span class="kpi-val">${esc(d.total_olts)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">PONs em queda</span><span class="kpi-val" style="color:${out.total_pons_outage ? "var(--danger)" : "var(--ok)"};">${esc(out.total_pons_outage ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">LOS / Parcial / Energia</span><span class="kpi-val" style="font-size:15px;">${esc(losTot)} / ${esc(losParc)} / ${esc(pwrTot)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">OLTs em bateria</span><span class="kpi-val" style="color:${(d.olts_em_bateria || []).length ? "var(--danger)" : "var(--ok)"};">${esc((d.olts_em_bateria || []).length)}</span></div>
+          </div>
+          <h4 style="margin:8px 0 6px;font-size:13px;">Quedas ativas de PON${staleNota}</h4>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Causa</th><th>OLT</th><th>PON</th><th>Zona / Desc.</th><th>Afetadas</th><th>CTOs / ODBs</th><th>Desde</th></tr></thead>
+            <tbody>${outRows || '<tr><td colspan="7" style="color:var(--ok);font-weight:600;">Nenhuma queda ativa de PON no SmartOLT.</td></tr>'}</tbody>
+          </table></div>
+          <h4 style="margin:12px 0 6px;font-size:13px;">Saúde das OLTs (uptime, temperatura e energia)</h4>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>OLT</th><th>Modelo</th><th>Uptime</th><th>Temp.</th><th>Tensão</th><th>Energia</th></tr></thead>
+            <tbody>${oltRows || '<tr><td colspan="6">Nenhuma OLT encontrada para o filtro.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      if (modo === "nao_configuradas") {
+        const rows = (d.onus || [])
+          .map(
+            (u) => `<tr>
+              <td class="mono">${esc(u.olt_name || u.olt_id)}</td>
+              <td class="mono">${esc(u.pon_type || "gpon").toUpperCase()} ${esc(u.board)}/${esc(u.port)}</td>
+              <td class="mono">${esc(u.sn || "-")}</td>
+              <td>${esc(u.onu_type_name || "-")}</td>
+              <td>${esc(u.pon_description || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `${banner}
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Aguardando autorização</span><span class="kpi-val">${esc(d.total ?? 0)}</span></div>
+          </div>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>OLT</th><th>PON</th><th>Serial (SN)</th><th>Modelo</th><th>Descrição PON</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5">Nenhuma ONU não configurada pendente.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      // sinal_baixo, offline ou buscar
+      const isBuscar = modo === "buscar";
+      const rows = (d.onus || [])
+        .map((o) => {
+          const stLow = String(o.status || "").toLowerCase();
+          const stCls = stLow === "online" ? "badge-ok" : stLow === "los" ? "badge-danger" : "badge-warn";
+          const acoes = isBuscar && o.external_id
+            ? `<td>
+                <button class="btn-secondary btn-sm" data-so-act="historico" data-so-eid="${esc(o.external_id)}" type="button" style="padding:3px 7px;font-size:11px;">Hist. 24h</button>
+                <button class="btn-secondary btn-sm" data-so-act="tempo_real" data-so-eid="${esc(o.external_id)}" type="button" style="padding:3px 7px;font-size:11px;">Ao vivo</button>
+              </td>`
+            : "";
+          return `<tr>
+            <td class="mono">${esc(o.olt || o.olt_id || "-")}</td>
+            <td class="mono">${esc(o.pon || "-")}/${esc(o.onu ?? "-")}</td>
+            <td class="mono">${esc(o.sn || "-")}</td>
+            <td>${esc(o.nome || o.username || "-")}</td>
+            <td class="mono">${esc(o.odb || "-")}</td>
+            <td><span class="badge ${stCls}">${esc(o.status || "-")}</span></td>
+            <td class="mono">${esc(o.signal_1310 || "-")}${o.signal ? ` (${esc(o.signal)})` : ""}</td>
+            ${acoes}
+          </tr>`;
+        })
+        .join("");
+      const colSpan = isBuscar ? 8 : 7;
+      el.quickPanelBody.innerHTML = `${banner}
+        <div class="kpi-row">
+          <div class="kpi-card"><span class="kpi-label">Total encontrado (paginado)</span><span class="kpi-val">${esc(d.total_items ?? (d.onus || []).length)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Exibindo</span><span class="kpi-val">${esc((d.onus || []).length)}</span></div>
+        </div>
+        <div class="table-wrap"><table class="noc-table">
+          <thead><tr><th>OLT</th><th>PON/ONU</th><th>Serial</th><th>Nome / Login</th><th>CTO / ODB</th><th>Status</th><th>Sinal (1310)</th>${isBuscar ? "<th>Ações (1 ONU)</th>" : ""}</tr></thead>
+          <tbody>${rows || `<tr><td colspan="${colSpan}">Nenhuma ONU encontrada para o filtro informado.</td></tr>`}</tbody>
+        </table></div>
+        <div id="q-so-onu-detalhe"></div>`;
+
+      if (isBuscar) {
+        const detEl = document.getElementById("q-so-onu-detalhe");
+        el.quickPanelBody.querySelectorAll("[data-so-act]").forEach((btn) => {
+          btn.onclick = () => carregarDetalheOnuSmartOlt(btn.dataset.soAct, btn.dataset.soEid, detEl);
+        });
+      }
     } catch (err) {
       el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
     }

@@ -27,6 +27,8 @@ Este é o cérebro automatizado do NOC da FibraPlus. O sistema lê alertas caót
    ZABBIX_TOKEN=seu_token_aqui
    RAVICOR_URL=https://ravi.example.com/api/api.php
    RAVICOR_TOKEN=seu_token_aqui
+   SMARTOLT_SUBDOMAIN=suaempresa
+   SMARTOLT_API_KEY=sua_chave_x_token_aqui
    IXC_BASE_URL=https://ixc.example.com.br/webservice/v1
    IXC_USER_ID=seu_id_usuario_api
    IXC_API_HASH=seu_token_hash_aqui
@@ -105,8 +107,8 @@ Para investigar incidentes interativamente no navegador (isolado da porta `8089`
 ```
 
 Acesse **`http://127.0.0.1:8090`**:
-- **Chat investigativo (SSE):** alterna entre **Hydrogen** (`gemini-4-hydrogen`, padrão rápido) e **Neon** (`gemini-4-neon`, investigações complexas) sobre um catálogo fechado de 16 ferramentas somente leitura (Zabbix eventos/métricas/séries/PON-OLT, IXC diagnóstico/`radacct`/fibra/O.S., Ravicor v7.2 OLTs/Flow Anti-DDoS/BRAS PPPoE/Sensores/IP Docs RBL/DNS/Serviços e logs do NOC), com histórico salvo em `logs/painel_chat.sqlite3`.
-- **Consultas rápidas e Relatórios de Plantão (Sem IA):** atalhos de 1 clique para *Infra ativa*, *Saúde do NOC*, *Consulta IXC + radacct*, *PON / OLT*, *Flow / Anti-DDoS*, *Ravicor NOC* (OLTs, Sinal Baixo, BRAS, RBL, DNS e Alertas) e *Relatórios de Plantão* (Diurno 08h–18h / Noturno 18h–08h com visualização, geração sob demanda, download `.md` e exportação para PDF), sem gastar tokens da API Gemini.
+- **Chat investigativo (SSE):** alterna entre **Hydrogen** (`gemini-4-hydrogen`, padrão rápido) e **Neon** (`gemini-4-neon`, investigações complexas) sobre um catálogo fechado de 18 ferramentas somente leitura (Zabbix eventos/métricas/séries/PON-OLT, IXC diagnóstico/`radacct`/fibra/O.S., Ravicor v7.2 OLTs/Flow Anti-DDoS/BRAS PPPoE/Sensores/IP Docs RBL/DNS/Serviços, SmartOLT OLTs/quedas PON/sinais/ONUs/histórico com cache e proteção de cota, e logs do NOC), com histórico salvo em `logs/painel_chat.sqlite3`.
+- **Consultas rápidas e Relatórios de Plantão (Sem IA):** atalhos de 1 clique para *Infra ativa*, *Saúde do NOC*, *Consulta IXC + radacct*, *PON / OLT*, *Flow / Anti-DDoS*, *Ravicor NOC* (OLTs, Sinal Baixo, BRAS, RBL, DNS e Alertas), *SmartOLT* (Quedas & OLTs, Sinal Crítico, ONUs Offline, Não Configuradas e Busca de ONU com indicador de cota/cache) e *Relatórios de Plantão* (Diurno 08h–18h / Noturno 18h–08h com visualização, geração sob demanda, download `.md` e exportação para PDF), sem gastar tokens da API Gemini.
 - **Segurança:** roda exclusivamente em `127.0.0.1:8090` (não exposto pelo túnel Ngrok da porta `8089`) e nunca expõe dados pessoais/financeiros do IXC.
 
 ## 🛠️ Scripts Operacionais, Consultas e Testes
