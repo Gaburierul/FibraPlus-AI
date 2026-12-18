@@ -45,6 +45,9 @@ class TelegramClient:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
+    def __repr__(self) -> str:
+        return f"TelegramClient(timeout={self.timeout:g})"
+
     def enviar_texto(self, destino: str, texto: str, tentativas: int = 3) -> dict[str, Any]:
         """Envia texto; repete 429 e falhas de conexão, nunca timeouts de leitura.
 

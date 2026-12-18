@@ -7,6 +7,8 @@ nunca invoca comandos de escrita, provisionamento, mitigação ou envio.
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -16,6 +18,24 @@ from dotenv import load_dotenv
 
 RAIZ = Path(__file__).resolve().parent.parent
 load_dotenv(dotenv_path=RAIZ / ".env")
+
+_CACHE_LOCK = threading.Lock()
+_CACHE_RAVICOR: dict[tuple[str, str], tuple[float, Any]] = {}
+_BREAKER_RAVICOR: dict[str, tuple[int, float]] = {}  # url -> (erros_consecutivos, cooldown_until)
+_MAX_CACHE_RAVICOR = 128
+_BREAKER_THRESHOLD = 3
+_BREAKER_COOLDOWN_S = 30.0
+
+
+class RavicorErro(RuntimeError):
+    """Erro operacional da API Ravicor sem expor URL interna nem token."""
+
+
+def limpar_cache_ravicor() -> None:
+    """Limpa cache TTL e disjuntor em memória do Ravicor (útil em testes)."""
+    with _CACHE_LOCK:
+        _CACHE_RAVICOR.clear()
+        _BREAKER_RAVICOR.clear()
 
 
 def _limpar_data(valor: Any) -> str:
@@ -54,8 +74,73 @@ class RavicorClient:
     def __repr__(self) -> str:
         return f"RavicorClient(timeout={self.timeout:g})"
 
+    def _verificar_disjuntor(self) -> None:
+        agora = time.monotonic()
+        with _CACHE_LOCK:
+            erros, ate = _BREAKER_RAVICOR.get(self.url or "", (0, 0.0))
+            if agora < ate:
+                espera = max(1, round(ate - agora))
+                raise RavicorErro(
+                    f"Ravicor temporariamente em pausa ({erros} falhas seguidas); aguarde {espera}s."
+                )
+
+    def _registrar_sucesso(self) -> None:
+        with _CACHE_LOCK:
+            _BREAKER_RAVICOR.pop(self.url or "", None)
+
+    def _registrar_falha(self) -> None:
+        agora = time.monotonic()
+        with _CACHE_LOCK:
+            erros, _ = _BREAKER_RAVICOR.get(self.url or "", (0, 0.0))
+            erros += 1
+            ate = agora + _BREAKER_COOLDOWN_S if erros >= _BREAKER_THRESHOLD else 0.0
+            _BREAKER_RAVICOR[self.url or ""] = (erros, ate)
+
+    def _ler_cache(self, chave: str) -> tuple[bool, Any]:
+        agora = time.monotonic()
+        with _CACHE_LOCK:
+            item = _CACHE_RAVICOR.get((self.url or "", chave))
+            if item is not None and agora < item[0]:
+                return True, item[1]
+        return False, None
+
+    def _gravar_cache(self, chave: str, valor: Any, ttl_s: float) -> None:
+        agora = time.monotonic()
+        with _CACHE_LOCK:
+            if len(_CACHE_RAVICOR) >= _MAX_CACHE_RAVICOR:
+                exp = [k for k, (exp_ts, _) in _CACHE_RAVICOR.items() if agora >= exp_ts]
+                for k in exp:
+                    _CACHE_RAVICOR.pop(k, None)
+                if len(_CACHE_RAVICOR) >= _MAX_CACHE_RAVICOR:
+                    antigo = min(_CACHE_RAVICOR, key=lambda k: _CACHE_RAVICOR[k][0])
+                    _CACHE_RAVICOR.pop(antigo, None)
+            _CACHE_RAVICOR[(self.url or "", chave)] = (agora + ttl_s, valor)
+
+    def _tratar_resposta(self, response: requests.Response, rotulo: str) -> dict[str, Any]:
+        if response.status_code in {401, 403}:
+            raise RavicorErro(f"Autenticação/permissão recusada pelo Ravicor (HTTP {response.status_code}).")
+        if response.status_code == 429:
+            self._registrar_falha()
+            raise RavicorErro(f"Limite de requisições atingido no Ravicor em {rotulo} (HTTP 429).")
+        if response.status_code >= 500:
+            self._registrar_falha()
+            raise RavicorErro(f"Ravicor retornou HTTP {response.status_code} em {rotulo}.")
+        if not response.ok:
+            raise RavicorErro(f"Ravicor retornou HTTP {response.status_code} em {rotulo}.")
+        try:
+            resultado = response.json()
+        except ValueError:
+            self._registrar_falha()
+            raise RavicorErro(f"Resposta inválida da API Ravicor em {rotulo}: esperado JSON.") from None
+        if not isinstance(resultado, dict):
+            self._registrar_falha()
+            raise RavicorErro("Resposta inválida da API Ravicor: esperado um objeto JSON.")
+        self._registrar_sucesso()
+        return resultado
+
     def _call(self, action: str, operation: Optional[str] = None, **extra_params: Any) -> dict[str, Any]:
-        """Faz a chamada POST com form-data padrão do Ravicor."""
+        """Faz a chamada POST com form-data padrão do Ravicor (sem expor URL/token em erros)."""
+        self._verificar_disjuntor()
         data: dict[str, Any] = {
             "token": self.token,
             "action": action,
@@ -66,15 +151,20 @@ class RavicorClient:
             if v is not None:
                 data[k] = v
 
-        response = self._session.post(self.url, data=data, timeout=self.timeout)
-        response.raise_for_status()
-        resultado = response.json()
-        if not isinstance(resultado, dict):
-            raise ValueError("Resposta inválida da API Ravicor: esperado um objeto JSON.")
-        return resultado
+        rotulo = f"{action}.{operation}" if operation else action
+        try:
+            response = self._session.post(self.url, data=data, timeout=self.timeout)
+        except requests.Timeout:
+            self._registrar_falha()
+            raise RavicorErro(f"Timeout ({self.timeout:g}s) ao consultar {rotulo} no Ravicor.") from None
+        except requests.RequestException as exc:
+            self._registrar_falha()
+            raise RavicorErro(f"Falha de conexão com o Ravicor ({type(exc).__name__}).") from None
+        return self._tratar_resposta(response, rotulo)
 
     def _call_get(self, action: str, operation: Optional[str] = None, **extra_params: Any) -> dict[str, Any]:
-        """Faz chamada GET com token seguro no header Bearer (usado por endpoints como concentradora)."""
+        """Faz chamada GET com token seguro no header Bearer (sem expor URL/token em erros)."""
+        self._verificar_disjuntor()
         params: dict[str, Any] = {"action": action}
         if operation:
             params["operation"] = operation
@@ -82,17 +172,21 @@ class RavicorClient:
             if v is not None:
                 params[k] = v
 
-        response = self._session.get(
-            self.url,
-            params=params,
-            headers={"Authorization": f"Bearer {self.token}"},
-            timeout=self.timeout,
-        )
-        response.raise_for_status()
-        resultado = response.json()
-        if not isinstance(resultado, dict):
-            raise ValueError("Resposta inválida da API Ravicor: esperado um objeto JSON.")
-        return resultado
+        rotulo = f"{action}.{operation}" if operation else action
+        try:
+            response = self._session.get(
+                self.url,
+                params=params,
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=self.timeout,
+            )
+        except requests.Timeout:
+            self._registrar_falha()
+            raise RavicorErro(f"Timeout ({self.timeout:g}s) ao consultar {rotulo} no Ravicor.") from None
+        except requests.RequestException as exc:
+            self._registrar_falha()
+            raise RavicorErro(f"Falha de conexão com o Ravicor ({type(exc).__name__}).") from None
+        return self._tratar_resposta(response, rotulo)
 
     def get_capabilities(self) -> dict[str, Any]:
         """Consulta permissões e operações liberadas para a chave atual."""
@@ -104,9 +198,16 @@ class RavicorClient:
     # ------------------------------------------------------------------
 
     def list_device_groups(self) -> list[dict[str, Any]]:
-        """Lista os grupos de dispositivos cadastrados."""
+        """Lista os grupos de dispositivos cadastrados (cache 3 min)."""
+        hit, cached = self._ler_cache("device_groups")
+        if hit:
+            return list(cached)
         res = self._call("dispositivo", "list_groups")
-        return res.get("groups", [])
+        dados = res.get("groups", [])
+        if isinstance(dados, list):
+            self._gravar_cache("device_groups", dados, 180.0)
+            return list(dados)
+        return []
 
     def list_devices(self, group_id: Optional[int] = None) -> list[dict[str, Any]]:
         """Lista os dispositivos. Pode filtrar por group_id."""
@@ -148,14 +249,28 @@ class RavicorClient:
         return res.get("topology", res)
 
     def list_concentradoras(self) -> list[dict[str, Any]]:
-        """Lista as concentradoras cadastradas no Ravicor."""
+        """Lista as concentradoras cadastradas no Ravicor (cache 2 min)."""
+        hit, cached = self._ler_cache("concentradoras")
+        if hit:
+            return list(cached)
         res = self._call("concentradora", "list")
-        return res.get("data", res.get("concentradoras", []))
+        dados = res.get("data", res.get("concentradoras", []))
+        if isinstance(dados, list):
+            self._gravar_cache("concentradoras", dados, 120.0)
+            return list(dados)
+        return []
 
     def concentradora_statistics(self) -> dict[str, Any]:
-        """Estatísticas globais de concentradoras e sessões PPPoE online/offline."""
+        """Estatísticas globais de concentradoras e sessões PPPoE online/offline (cache 45s)."""
+        hit, cached = self._ler_cache("concentradora_stats")
+        if hit:
+            return dict(cached)
         res = self._call_get("concentradora", "statistics")
-        return res.get("data", res)
+        dados = res.get("data", res)
+        if isinstance(dados, dict):
+            self._gravar_cache("concentradora_stats", dados, 45.0)
+            return dict(dados)
+        return dados
 
     def concentradora_get(self, concentradora_id: int) -> dict[str, Any]:
         """Detalhes de configuração e sincronização de uma concentradora."""
@@ -241,7 +356,10 @@ class RavicorClient:
     # ------------------------------------------------------------------
 
     def list_olts(self) -> list[dict[str, Any]]:
-        """Lista as OLTs monitoradas no Ravicor via ``olt.search_olt``."""
+        """Lista as OLTs monitoradas no Ravicor via ``olt.search_olt`` (cache 2 min)."""
+        hit, cached = self._ler_cache("olts")
+        if hit:
+            return list(cached)
         res = self._call("olt", "search_olt")
         olts = res.get("olts", res.get("data", []))
         if not isinstance(olts, list):
@@ -254,7 +372,8 @@ class RavicorClient:
             if "sync_date" in item:
                 item["sync_date"] = _limpar_data(item["sync_date"])
             normalizadas.append(item)
-        return normalizadas
+        self._gravar_cache("olts", normalizadas, 120.0)
+        return list(normalizadas)
 
     def olt_status_summary(self, nome_ou_id: str | int) -> dict[str, Any]:
         """Retorna contagem de ONTs (online, offline, break, low-signal, signal-alert) de uma OLT."""
@@ -325,9 +444,16 @@ class RavicorClient:
     # ------------------------------------------------------------------
 
     def flow_overview(self) -> dict[str, Any]:
-        """Visão geral do coletor Flow/Anti-DDoS (Gbps IN/OUT, flows/s, anomalias e eventos ativos)."""
+        """Visão geral do coletor Flow/Anti-DDoS (Gbps IN/OUT, flows/s, anomalias e eventos ativos; cache 30s)."""
+        hit, cached = self._ler_cache("flow_overview")
+        if hit:
+            return dict(cached)
         res = self._call("flow", "overview")
-        return res.get("data", res)
+        dados = res.get("data", res)
+        if isinstance(dados, dict):
+            self._gravar_cache("flow_overview", dados, 30.0)
+            return dict(dados)
+        return dados
 
     def flow_health(self) -> dict[str, Any]:
         """Saúde interna do coletor NetFlow/sFlow (uptime, pps, drops e lag)."""
@@ -335,11 +461,17 @@ class RavicorClient:
         return res.get("data", res)
 
     def flow_exporters(self) -> list[dict[str, Any]]:
-        """Lista roteadores/CGNATs exportadores de fluxo (sFlow/NetFlow/IPFIX)."""
+        """Lista roteadores/CGNATs exportadores de fluxo (sFlow/NetFlow/IPFIX; cache 2 min)."""
+        hit, cached = self._ler_cache("flow_exporters")
+        if hit:
+            return list(cached)
         res = self._call("flow", "exporters")
         data = res.get("data", res)
         exps = data.get("exporters", []) if isinstance(data, dict) else []
-        return exps if isinstance(exps, list) else []
+        if isinstance(exps, list):
+            self._gravar_cache("flow_exporters", exps, 120.0)
+            return list(exps)
+        return []
 
     def flow_anomalies(self) -> list[dict[str, Any]]:
         """Lista anomalias de tráfego detectadas pelo baseline do Flow."""

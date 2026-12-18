@@ -19,6 +19,9 @@ __pycache__/
 .vscode/
 .idea/
 
+# Binários locais
+ngrok.exe
+
 # Logs e dados operacionais locais
 logs/
 scratch/

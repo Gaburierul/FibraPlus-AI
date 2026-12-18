@@ -10,6 +10,8 @@ import json
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -33,15 +35,23 @@ class ChatStore:
         self._lock = threading.Lock()
         self._inicializar()
 
-    def _conectar(self) -> sqlite3.Connection:
+    @contextmanager
+    def _conectar(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.caminho, timeout=10)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _inicializar(self) -> None:
         with self._lock, self._conectar() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS conversas (

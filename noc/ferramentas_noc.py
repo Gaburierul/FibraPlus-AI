@@ -236,216 +236,92 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "zabbix_problemas_ativos",
-        "description": (
-            "Lista problemas atualmente abertos no Zabbix, com filtros opcionais por "
-            "equipamento, cidade, protocolo, escopo (infra, clientes ou todos) e severidade mínima."
-        ),
+        "description": "Lista problemas abertos no Zabbix por host, cidade/hostgroup, protocolo, escopo ou severidade.",
         "parameters": {
             "type": "object",
             "properties": {
-                "termos": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": (
-                        "Filtros por nome completo da cidade/hostgroup (ex.: 'Cidade A', 'Cidade B'), "
-                        "sigla do POP, host, protocolo ou tag."
-                    ),
-                },
-                "qualquer_termo": {
-                    "type": "boolean",
-                    "description": (
-                        "Se true, usa lógica OU (basta casar UM dos termos — ideal para consultar "
-                        "várias cidades ou equipamentos em uma única chamada). Padrão false (E)."
-                    ),
-                },
-                "excluir": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Termos para excluir do resultado.",
-                },
-                "escopo": {
-                    "type": "string",
-                    "enum": ["infra", "clientes", "todos"],
-                    "description": "Padrão 'infra' para focar em backbone/PE/switch/OLT; use 'clientes' ou 'todos' quando precisar de ONUs.",
-                },
-                "severidade_min": {
-                    "type": "integer",
-                    "description": "Severidade mínima Zabbix de 0 a 5 (padrão 2 = Warning).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de grupos retornados (padrão 60, máx 150).",
-                },
+                "termos": {"type": "array", "items": {"type": "string"}, "description": "Cidade/hostgroup, sigla, host, protocolo ou tag."},
+                "qualquer_termo": {"type": "boolean", "description": "true=OU (várias cidades/hosts); padrão false (E)."},
+                "excluir": {"type": "array", "items": {"type": "string"}, "description": "Termos a excluir."},
+                "escopo": {"type": "string", "enum": ["infra", "clientes", "todos"], "description": "Padrão 'infra'."},
+                "severidade_min": {"type": "integer", "description": "0..5 (padrão 2=Warning)."},
+                "limite": {"type": "integer", "description": "Máx grupos (padrão 60, máx 150)."},
             },
         },
     },
     {
         "type": "function",
         "name": "zabbix_historico_eventos",
-        "description": (
-            "Busca histórico de transições (problemas e resoluções) no Zabbix em uma janela "
-            "de tempo, identificando oscilações (flapping) e hosts com mais quedas."
-        ),
+        "description": "Histórico de problemas/resoluções e flapping no Zabbix em uma janela de tempo.",
         "parameters": {
             "type": "object",
             "properties": {
-                "horas": {
-                    "type": "number",
-                    "description": "Últimas N horas até agora (padrão 2; máx 168). Ignorado se desde/ate forem informados.",
-                },
-                "desde": {
-                    "type": "string",
-                    "description": "Início da janela no fuso America/Campo_Grande, ex.: '2026-11-18 05:30'.",
-                },
-                "ate": {
-                    "type": "string",
-                    "description": "Fim da janela no fuso America/Campo_Grande (padrão: agora).",
-                },
-                "termos": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Filtros de inclusão (nome da cidade/hostgroup, sigla, host, protocolo ou tag).",
-                },
-                "qualquer_termo": {
-                    "type": "boolean",
-                    "description": "Se true, usa lógica OU para consultar várias cidades/hosts em uma só chamada (padrão false).",
-                },
-                "excluir": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Filtros de exclusão.",
-                },
-                "escopo": {
-                    "type": "string",
-                    "enum": ["infra", "clientes", "todos"],
-                    "description": "Padrão 'infra'.",
-                },
-                "severidade_min": {
-                    "type": "integer",
-                    "description": "Severidade mínima de 0 a 5 (padrão 2).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de grupos detalhados (padrão 60, máx 150).",
-                },
+                "horas": {"type": "number", "description": "Últimas N horas (padrão 2, máx 168); ignorado com desde/ate."},
+                "desde": {"type": "string", "description": "Início UTC-4 (ex.: '2026-11-18 05:30')."},
+                "ate": {"type": "string", "description": "Fim UTC-4 (padrão: agora)."},
+                "termos": {"type": "array", "items": {"type": "string"}, "description": "Filtros de inclusão."},
+                "qualquer_termo": {"type": "boolean", "description": "true=OU; padrão false (E)."},
+                "excluir": {"type": "array", "items": {"type": "string"}, "description": "Filtros de exclusão."},
+                "escopo": {"type": "string", "enum": ["infra", "clientes", "todos"], "description": "Padrão 'infra'."},
+                "severidade_min": {"type": "integer", "description": "0..5 (padrão 2)."},
+                "limite": {"type": "integer", "description": "Máx grupos (padrão 60, máx 150)."},
             },
         },
     },
     {
         "type": "function",
         "name": "zabbix_buscar_hosts",
-        "description": (
-            "Procura hosts cadastrados no Zabbix comparando sem acento contra nome, IP e grupos de hosts "
-            "(inclui nomes completos das cidades/POPs cadastrados como hostgroups). "
-            "Aceita uma lista em 'buscas' para localizar várias cidades/POPs em uma única chamada."
-        ),
+        "description": "Busca hosts Zabbix sem acento em nome, IP e hostgroups (cidades/POPs).",
         "parameters": {
             "type": "object",
             "properties": {
-                "busca": {
-                    "type": "string",
-                    "description": "Trecho do nome do equipamento, cidade, sigla do POP ou IP (vazio para listar resumo).",
-                },
-                "buscas": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Lista de cidades/siglas/equipamentos para buscar de uma só vez (lógica OU, ex.: ['Cidade A', 'Cidade B', 'OLT']).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de hosts (padrão 50, máx 200).",
-                },
+                "busca": {"type": "string", "description": "Trecho de nome, cidade, sigla ou IP."},
+                "buscas": {"type": "array", "items": {"type": "string"}, "description": "Lista OU de cidades/hosts em 1 chamada."},
+                "limite": {"type": "integer", "description": "Padrão 50, máx 200."},
             },
         },
     },
     {
         "type": "function",
         "name": "zabbix_metricas_host",
-        "description": (
-            "Consulta valores atuais de métricas (item.get) de um ou vários hosts no Zabbix: tráfego de interfaces "
-            "(Bits), utilização, erros, descartes, status operacional, sinal óptico, temperatura, CPU, uptime ou VLANs. "
-            "Para checar vários equipamentos com interfaces diferentes de uma só vez, use 'consultas'."
-        ),
+        "description": "Lê valores atuais (item.get) de 1 ou vários hosts (tráfego, %, erros, descartes, status, RX/TX, CPU, temp, uptime). Use 'consultas' para lote com filtros distintos.",
         "parameters": {
             "type": "object",
             "properties": {
-                "host": {
-                    "type": "string",
-                    "description": "Nome exato, parcial ou hostid de um único equipamento no Zabbix.",
-                },
-                "hosts": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Opcional: lista de até 8 equipamentos para consultar com os mesmos 'filtros'.",
-                },
+                "host": {"type": "string", "description": "Nome ou hostid."},
+                "hosts": {"type": "array", "items": {"type": "string"}, "description": "Até 8 hosts com mesmos filtros."},
                 "consultas": {
                     "type": "array",
+                    "description": "Lote paralelo de até 8 hosts com filtros individuais.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "host": {"type": "string", "description": "Nome ou hostid do equipamento."},
-                            "filtros": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Trechos de métricas deste equipamento.",
-                            },
+                            "host": {"type": "string"},
+                            "filtros": {"type": "array", "items": {"type": "string"}},
                             "filtro_chave": {"type": "string"},
                         },
                         "required": ["host"],
                     },
-                    "description": "Opcional: lote de até 8 equipamentos com filtros individuais em uma única chamada paralela.",
                 },
-                "filtros": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Lista de trechos de nome de métrica para filtrar (qualquer um casa, ex.: ['Eth-Trunk', 'Temperatura', 'Uptime']).",
-                },
-                "filtro_chave": {
-                    "type": "string",
-                    "description": "Opcional: filtro parcial por key_ do Zabbix (ex.: 'onu.rx', 'onu.status').",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de métricas por host (padrão 80 em consulta única; padrão 35 em lote; máx 180).",
-                },
+                "filtros": {"type": "array", "items": {"type": "string"}, "description": "Trechos OU do nome do item."},
+                "filtro_chave": {"type": "string", "description": "Filtro parcial em key_ (ex.: 'onu.rx')."},
+                "limite": {"type": "integer", "description": "Por host (padrão 80 único / 35 lote, máx 180)."},
             },
         },
     },
     {
         "type": "function",
         "name": "zabbix_historico_metrica",
-        "description": (
-            "Consulta série temporal (history.get ou trend.get) de métricas específicas de um host "
-            "em uma janela de tempo, retornando mínimo, máximo, média e pontos amostrados na linha do tempo."
-        ),
+        "description": "Série temporal (history/trend.get) de métricas de um host (mín, máx, média e pontos).",
         "parameters": {
             "type": "object",
             "properties": {
-                "host": {
-                    "type": "string",
-                    "description": "Nome exato, parcial ou hostid do equipamento no Zabbix.",
-                },
-                "filtros_metrica": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Trechos para selecionar os itens desejados (ex.: ['Vlanif617', 'Bits'] ou ['onu.rx']).",
-                },
-                "horas": {
-                    "type": "number",
-                    "description": "Últimas N horas até agora (padrão 3). Ignorado se 'desde' for informado.",
-                },
-                "desde": {
-                    "type": "string",
-                    "description": "Início no fuso America/Campo_Grande, ex.: '2026-11-18 05:30'.",
-                },
-                "ate": {
-                    "type": "string",
-                    "description": "Fim no fuso America/Campo_Grande (padrão: agora).",
-                },
-                "max_itens": {
-                    "type": "integer",
-                    "description": "Máximo de métricas consultadas (padrão 8, máx 15).",
-                },
+                "host": {"type": "string", "description": "Nome ou hostid."},
+                "filtros_metrica": {"type": "array", "items": {"type": "string"}, "description": "Trechos dos itens."},
+                "horas": {"type": "number", "description": "Últimas N horas (padrão 3)."},
+                "desde": {"type": "string", "description": "Início UTC-4."},
+                "ate": {"type": "string", "description": "Fim UTC-4."},
+                "max_itens": {"type": "integer", "description": "Padrão 8, máx 15."},
             },
             "required": ["host", "filtros_metrica"],
         },
@@ -453,18 +329,11 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "zabbix_resumo_olt_pon",
-        "description": (
-            "Faz diagnóstico consolidado de uma OLT (ZTE GPON ou VSOL EPON): mostra totais de ONUs "
-            "provisionadas, online, LOSS, DyingGasp e offline por porta PON, além das triggers de infra e "
-            "distribuição das quedas de clientes por motivo (-80 LOS vs -90 DyingGasp/Energia vs Sinal alto)."
-        ),
+        "description": "Saúde PON a PON de OLT no Zabbix (provisionadas, online, LOSS -80, DyingGasp -90, offline e triggers).",
         "parameters": {
             "type": "object",
             "properties": {
-                "host_olt": {
-                    "type": "string",
-                    "description": "Nome exato, parcial ou hostid da OLT no Zabbix (ex.: 'LAB-POP-ZTE-OLT01').",
-                },
+                "host_olt": {"type": "string", "description": "Nome ou hostid da OLT."},
             },
             "required": ["host_olt"],
         },
@@ -472,18 +341,11 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "ixc_diagnosticar_cliente",
-        "description": (
-            "Consulta completa e sanitizada (LGPD) de um cliente no IXC Provedor por login PPPoE, "
-            "MAC, serial da ONU, IP ou #id_cliente. Retorna status Radius, sinal óptico RX/TX e porta PON, "
-            "situação contratual (diferenciando falha técnica de bloqueio financeiro/administrativo) e Ordens de Serviço abertas."
-        ),
+        "description": "Diagnóstico IXC (LGPD): Radius, fibra, contrato/bloqueio e O.S. abertas. Aceita login/serial parcial.",
         "parameters": {
             "type": "object",
             "properties": {
-                "termo": {
-                    "type": "string",
-                    "description": "Login PPPoE, MAC, serial de ONU (ex.: 'ZTEG...'), IP ou '#id_cliente'.",
-                },
+                "termo": {"type": "string", "description": "Login, MAC, serial (completo ou trecho, ex.: '71BF'), IP ou '#id'."},
             },
             "required": ["termo"],
         },
@@ -491,449 +353,182 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "ixc_historico_radius",
-        "description": (
-            "Consulta o histórico de sessões Radius na tabela radacct do IXC por login, IP exato, "
-            "prefixo de IP (ex.: '198.51.100.') ou MAC. Útil para ver horários de queda, motivo de desconexão "
-            "(acctterminatecause), NAS e qual login usava determinado IP."
-        ),
+        "description": "Histórico radacct no IXC (quedas, acctterminatecause, NAS, IP).",
         "parameters": {
             "type": "object",
             "properties": {
-                "username": {
-                    "type": "string",
-                    "description": "Login PPPoE exato para buscar sessões recentes.",
-                },
-                "ip": {
-                    "type": "string",
-                    "description": "IPv4 exato ou prefixo (se prefixo_ip=true, ex.: '198.51.100.').",
-                },
-                "prefixo_ip": {
-                    "type": "boolean",
-                    "description": "Quando true, usa busca por prefixo (operador LIKE 'L') no campo framedipaddress.",
-                },
-                "mac": {
-                    "type": "string",
-                    "description": "MAC do roteador/CPE (callingstationid).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Quantidade de sessões (padrão 20, máx 50).",
-                },
+                "username": {"type": "string", "description": "Login PPPoE exato."},
+                "ip": {"type": "string", "description": "IPv4 exato ou prefixo."},
+                "prefixo_ip": {"type": "boolean", "description": "true para busca por prefixo (operador L)."},
+                "mac": {"type": "string", "description": "MAC callingstationid."},
+                "limite": {"type": "integer", "description": "Padrão 20, máx 50."},
             },
         },
     },
     {
         "type": "function",
         "name": "ixc_clientes_fibra",
-        "description": (
-            "Consulta ONUs/fibra sincronizadas no IXC (radpop_radio_cliente_fibra) por porta PON "
-            "(ponid), bairro, id_transmissor ou serial/MAC."
-        ),
+        "description": "ONUs/fibra no IXC (radpop_radio_cliente_fibra) por PON, bairro, transmissor ou serial/MAC.",
         "parameters": {
             "type": "object",
             "properties": {
-                "ponid": {"type": "string", "description": "Identificador da porta PON no IXC (ex.: '1/8/13')."},
-                "bairro": {"type": "string", "description": "Nome do bairro (busca parcial)."},
-                "id_transmissor": {"type": "string", "description": "ID numérico do transmissor/OLT no IXC."},
-                "serial_ou_mac": {"type": "string", "description": "Serial da ONU ou MAC."},
-                "limite": {"type": "integer", "description": "Máximo de registros (padrão 30, máx 80)."},
+                "ponid": {"type": "string", "description": "Ex.: '1/8/13'."},
+                "bairro": {"type": "string", "description": "Busca parcial."},
+                "id_transmissor": {"type": "string", "description": "ID da OLT no IXC."},
+                "serial_ou_mac": {"type": "string", "description": "Serial/MAC."},
+                "limite": {"type": "integer", "description": "Padrão 30, máx 80."},
             },
         },
     },
     {
         "type": "function",
         "name": "ixc_chamados_recentes",
-        "description": (
-            "Lista Ordens de Serviço recentes no IXC (su_oss_chamado), já sanitizadas (sem CPF/telefone/e-mail), "
-            "filtrando por status (A=Aberto, EN=Encaminhado, AG=Agendado, EX=Em Execução, F=Finalizado) ou termo no título."
-        ),
+        "description": "O.S. recentes no IXC (LGPD) por status (A, EN, AG, EX, F) ou trecho no título.",
         "parameters": {
             "type": "object",
             "properties": {
-                "status": {
-                    "type": "string",
-                    "description": "Código de status da O.S. (ex.: 'A', 'EN', 'AG', 'EX', 'F').",
-                },
-                "termo_titulo": {
-                    "type": "string",
-                    "description": "Trecho para buscar no título da O.S.",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de chamados (padrão 20, máx 40).",
-                },
+                "status": {"type": "string"},
+                "termo_titulo": {"type": "string"},
+                "limite": {"type": "integer", "description": "Padrão 20, máx 40."},
             },
         },
     },
     {
         "type": "function",
         "name": "ravicor_consultar",
-        "description": "Busca dispositivos, concentradoras ou OLTs cadastrados no Ravicor por nome, IP ou grupo.",
+        "description": "Busca dispositivos, concentradoras ou OLTs no Ravicor por nome, IP ou grupo.",
         "parameters": {
             "type": "object",
             "properties": {
-                "busca": {
-                    "type": "string",
-                    "description": "Nome, sigla da cidade ou IP (vazio para listar resumo de OLTs e grupos).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de registros (padrão 25, máx 50).",
-                },
+                "busca": {"type": "string", "description": "Nome, sigla ou IP (vazio=resumo)."},
+                "limite": {"type": "integer", "description": "Padrão 25, máx 50."},
             },
         },
     },
     {
         "type": "function",
         "name": "ravicor_olts",
-        "description": (
-            "Consulta monitoramento GPON/OLT no Ravicor v7.2 (somente leitura): incidentes de PON ativos, "
-            "OLTs fora de coleta, resumo de ONTs por OLT (online/offline/break/low-signal), ONTs caídas, "
-            "ranking de ONTs com sinal óptico degradado (low_signal) e busca de ONT por serial/MAC/slot."
-        ),
+        "description": "OLTs/ONTs no Ravicor v7.2: incidentes PON, OLTs fora, resumo por OLT, ONTs down, sinal baixo e busca.",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {
-                    "type": "string",
-                    "enum": ["resumo", "olt", "onts_down", "sinal_baixo", "buscar_ont"],
-                    "description": (
-                        "'resumo' (padrão: OLTs fora + incidentes de PON ativos + lista de OLTs), "
-                        "'olt' (saúde detalhada de uma OLT), 'onts_down' (ONTs desconectadas), "
-                        "'sinal_baixo' (ranking de RX degradado), 'buscar_ont' (por serial/MAC/slot)."
-                    ),
-                },
-                "olt": {
-                    "type": "string",
-                    "description": "Nome exato, trecho ou ID da OLT (aceita nome da cidade sem acento).",
-                },
-                "serial": {
-                    "type": "string",
-                    "description": "Número de série (ns) da ONT para modo='buscar_ont' (ex.: 'ZTEG...').",
-                },
-                "mac": {
-                    "type": "string",
-                    "description": "MAC da ONT para modo='buscar_ont'.",
-                },
-                "slot": {
-                    "type": "string",
-                    "description": "Slot da OLT para filtrar ou buscar ONTs.",
-                },
-                "pon": {
-                    "type": "string",
-                    "description": "Porta PON da OLT para filtrar ou buscar ONTs.",
-                },
-                "causa": {
-                    "type": "string",
-                    "description": "Opcional em modo='onts_down': filtra por causa (ex.: 'power_off', 'break', 'los').",
-                },
-                "threshold": {
-                    "type": "number",
-                    "description": "Opcional em modo='sinal_baixo': limiar de RX em dBm (ex.: -27).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de registros retornados (padrão 25, máx 80).",
-                },
+                "modo": {"type": "string", "enum": ["resumo", "olt", "onts_down", "sinal_baixo", "buscar_ont"]},
+                "olt": {"type": "string", "description": "Nome, trecho ou ID (sem acento)."},
+                "serial": {"type": "string", "description": "SN para buscar_ont (exige olt no Ravicor)."},
+                "mac": {"type": "string"},
+                "slot": {"type": "string"},
+                "pon": {"type": "string"},
+                "causa": {"type": "string", "description": "Ex.: power_off, break, los."},
+                "threshold": {"type": "number", "description": "Limiar RX dBm (ex.: -27)."},
+                "limite": {"type": "integer", "description": "Padrão 25, máx 80."},
             },
         },
     },
     {
         "type": "function",
         "name": "ravicor_flow",
-        "description": (
-            "Consulta o módulo Flow & Anti-DDoS do Ravicor v7.2 (somente leitura): tráfego agregado em Gbps, "
-            "anomalias de tráfego ativas, eventos de ataque DDoS (vetor, IP alvo, pico bps/pps), mitigações, "
-            "tráfego ao vivo por exporter/interface, top ASNs/conteúdo e peers BGP do Flow."
-        ),
+        "description": "Flow & Anti-DDoS Ravicor: Gbps, anomalias, eventos DDoS, mitigações, ao vivo, top ASNs e BGP.",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {
-                    "type": "string",
-                    "enum": ["resumo", "anomalias", "eventos", "ao_vivo", "top", "bgp", "exporters"],
-                    "description": (
-                        "'resumo' (padrão: overview + anomalias ativas + eventos DDoS ativos/recentes + mitigações), "
-                        "'anomalias', 'eventos', 'ao_vivo' (tráfego por exporter/interface), 'top' (top ASNs/conteúdo), "
-                        "'bgp' (peers BGP do Flow) ou 'exporters'."
-                    ),
-                },
-                "somente_ativos": {
-                    "type": "boolean",
-                    "description": "Quando true, retorna apenas anomalias/eventos atualmente ativos (padrão true em anomalias).",
-                },
-                "termo": {
-                    "type": "string",
-                    "description": "Filtro parcial opcional (nome de exporter, interface, vetor de ataque, ASN ou IP).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de itens retornados (padrão 20, máx 60).",
-                },
+                "modo": {"type": "string", "enum": ["resumo", "anomalias", "eventos", "ao_vivo", "top", "bgp", "exporters"]},
+                "somente_ativos": {"type": "boolean", "description": "Padrão true em anomalias."},
+                "termo": {"type": "string", "description": "Exporter, interface, vetor, ASN ou IP."},
+                "limite": {"type": "integer", "description": "Padrão 20, máx 60."},
             },
         },
     },
     {
         "type": "function",
         "name": "ravicor_concentradoras",
-        "description": (
-            "Consulta concentradoras BNG/BRAS e sessões PPPoE no Ravicor v7.2 (somente leitura): "
-            "estatísticas globais (online/offline por BRAS), diagnóstico de um usuário PPPoE "
-            "(IP, VLAN, tráfego, ping_ms, jitter_ms, packet_loss, quedas e histórico) e lista de usuários offline."
-        ),
+        "description": "BRAS/PPPoE no Ravicor: estatísticas, usuário (ping/jitter/packet_loss/histórico) e offline.",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {
-                    "type": "string",
-                    "enum": ["resumo", "usuario", "offline"],
-                    "description": (
-                        "'resumo' (padrão: estatísticas das BRAS e contagem online/offline), "
-                        "'usuario' (detalhes de sessão + ping/jitter/perda + histórico de um login PPPoE), "
-                        "'offline' (lista sessões desconectadas filtrável por concentradora ou termo)."
-                    ),
-                },
-                "username": {
-                    "type": "string",
-                    "description": "Login PPPoE do usuário para modo='usuario' (com ou sem '@dominio').",
-                },
-                "concentradora": {
-                    "type": "string",
-                    "description": "Opcional: nome parcial ou ID da concentradora (ex.: 'SPIPE', 'ALT', '2').",
-                },
-                "termo": {
-                    "type": "string",
-                    "description": "Filtro opcional em modo='offline' (trecho de username, IP ou VLAN).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de registros retornados (padrão 25, máx 60).",
-                },
+                "modo": {"type": "string", "enum": ["resumo", "usuario", "offline"]},
+                "username": {"type": "string", "description": "Login PPPoE para modo='usuario'."},
+                "concentradora": {"type": "string", "description": "Nome parcial ou ID."},
+                "termo": {"type": "string", "description": "Filtro em offline (user/IP/VLAN)."},
+                "limite": {"type": "integer", "description": "Padrão 25, máx 60."},
             },
         },
     },
     {
         "type": "function",
         "name": "ravicor_infra_servicos",
-        "description": (
-            "Consulta módulos complementares do Ravicor v7.2 (somente leitura): alertas/sensores/topologia "
-            "dos dispositivos monitorados, verificação de blocos CIDR e IPs em RBL/blacklist (IP Docs), "
-            "saúde do DNS (Unbound recursivo e zonas autoritativas) e monitoramento de Serviços externos."
-        ),
+        "description": "Ravicor: alertas/sensores, dispositivo, topologia, IP Docs/RBL, DNS (Unbound/autoritativo) e serviços.",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {
-                    "type": "string",
-                    "enum": ["alertas", "dispositivo", "topologia", "ipdocs_rbl", "dns", "servicos"],
-                    "description": (
-                        "'alertas' (resumo de dispositivos/sensores + alertas ativos no Ravicor), "
-                        "'dispositivo' (busca equipamento e lê sensores atuais), "
-                        "'topologia' (árvore de grupos/sensores com foco em falhas), "
-                        "'ipdocs_rbl' (blocos CIDR, ocupação e consulta de IPs em blacklist RBL), "
-                        "'dns' (Unbound recursivo + domínios autoritativos) ou "
-                        "'servicos' (downdetector de serviços externos)."
-                    ),
-                },
-                "termo": {
-                    "type": "string",
-                    "description": "Filtro opcional (nome de dispositivo, grupo, IP, domínio ou serviço).",
-                },
-                "ip": {
-                    "type": "string",
-                    "description": "Opcional em modo='ipdocs_rbl': IP público específico para consultar status e RBL.",
-                },
-                "somente_rbl": {
-                    "type": "boolean",
-                    "description": "Em modo='ipdocs_rbl', quando true (padrão) lista apenas IPs em blacklist RBL.",
-                },
-                "device_id": {
-                    "type": "integer",
-                    "description": "Opcional em modo='dispositivo': ID numérico direto do dispositivo no Ravicor.",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de itens retornados (padrão 25, máx 60).",
-                },
+                "modo": {"type": "string", "enum": ["alertas", "dispositivo", "topologia", "ipdocs_rbl", "dns", "servicos"]},
+                "termo": {"type": "string"},
+                "ip": {"type": "string", "description": "IP público para ipdocs_rbl."},
+                "somente_rbl": {"type": "boolean", "description": "Padrão true em ipdocs_rbl."},
+                "device_id": {"type": "integer"},
+                "limite": {"type": "integer", "description": "Padrão 25, máx 60."},
             },
         },
     },
     {
         "type": "function",
         "name": "smartolt_olts",
-        "description": (
-            "Consulta infraestrutura GPON/OLT no SmartOLT (estritamente somente leitura, com cache e proteção de cota). "
-            "Use 'resumo' para visão geral de quedas de PON (pré-agrupadas por LOS/energia/offline + CTOs) e "
-            "uptime/temperatura/tensão/bateria das OLTs; 'outages' para focar apenas nas quedas ativas; "
-            "'olt' para detalhar 1 OLT (portas PON, uplinks, placas e quedas); 'sinal_baixo' para listar ONUs "
-            "paginadas em sinal critical/warning; 'offline' para listar ONUs paginadas em los/pwrfail/offline; "
-            "'nao_configuradas' para ONUs pendentes de autorização; e 'cota' (0 requisições HTTP) para ver o saldo "
-            "de requisições/cache restante."
-        ),
+        "description": "SmartOLT OLTs (somente leitura, com cache): quedas PON (los/partial_los/power/offline + CTOs), uptime/temp/tensão/bateria, detalhes de 1 OLT, listas paginadas (sinal_baixo/offline), não configuradas e cota (0 HTTP).",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {
-                    "type": "string",
-                    "enum": ["resumo", "outages", "olt", "sinal_baixo", "offline", "nao_configuradas", "cota"],
-                    "description": "Tipo de consulta no SmartOLT (padrão 'resumo').",
-                },
-                "olt": {
-                    "type": "string",
-                    "description": "Nome exato, trecho, hostname Zabbix, IP ou ID da OLT (aceita sem acento).",
-                },
-                "ip": {
-                    "type": "string",
-                    "description": "IP opcional da OLT (usado para casar automaticamente com o nome no SmartOLT).",
-                },
-                "board": {
-                    "type": "string",
-                    "description": "Board/slot opcional para filtrar em 'sinal_baixo' ou 'offline' (exige 'olt').",
-                },
-                "port": {
-                    "type": "string",
-                    "description": "Porta PON opcional para filtrar em 'sinal_baixo' ou 'offline' (exige 'olt' e 'board').",
-                },
-                "zona": {
-                    "type": "string",
-                    "description": "Nome da zona opcional para filtrar em 'sinal_baixo' ou 'offline'.",
-                },
-                "odb": {
-                    "type": "string",
-                    "description": "Nome da caixa/splitter (ODB/CTO) opcional em 'sinal_baixo' ou 'offline'.",
-                },
-                "nivel": {
-                    "type": "string",
-                    "enum": ["critical", "warning", "very_good"],
-                    "description": "Nível de sinal em modo='sinal_baixo' (padrão 'critical').",
-                },
-                "causa": {
-                    "type": "string",
-                    "description": "Filtro em modo='offline': 'los', 'pwrfail', 'offline' ou combinação separada por vírgula.",
-                },
-                "incluir_placas": {
-                    "type": "boolean",
-                    "description": "Em modo='olt', inclui placas/slots (cache 30 min). Padrão false para economizar cota.",
-                },
-                "incluir_uplinks": {
-                    "type": "boolean",
-                    "description": "Em modo='olt', inclui portas de uplink (cache 3 min). Padrão true.",
-                },
-                "somente_com_problema": {
-                    "type": "boolean",
-                    "description": "Em modo='olt', prioriza PONs com ONUs offline ou status Down. Padrão false.",
-                },
-                "pagina": {
-                    "type": "integer",
-                    "description": "Página (1..N) para modos paginados ('sinal_baixo', 'offline'). Padrão 1.",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de itens retornados (padrão 25, máx 60).",
-                },
+                "modo": {"type": "string", "enum": ["resumo", "outages", "olt", "sinal_baixo", "offline", "nao_configuradas", "cota"]},
+                "olt": {"type": "string", "description": "Nome, hostname Zabbix, IP ou ID (casa por IP)."},
+                "ip": {"type": "string", "description": "IP da OLT para match exato."},
+                "board": {"type": "string"},
+                "port": {"type": "string"},
+                "zona": {"type": "string"},
+                "odb": {"type": "string", "description": "CTO/splitter."},
+                "nivel": {"type": "string", "enum": ["critical", "warning", "very_good"], "description": "Para sinal_baixo (padrão critical)."},
+                "causa": {"type": "string", "description": "Para offline: los,pwrfail,offline."},
+                "incluir_placas": {"type": "boolean", "description": "Em olt (padrão false)."},
+                "incluir_uplinks": {"type": "boolean", "description": "Em olt (padrão true)."},
+                "somente_com_problema": {"type": "boolean", "description": "Em olt (padrão false)."},
+                "pagina": {"type": "integer", "description": "Padrão 1."},
+                "limite": {"type": "integer", "description": "Padrão 25, máx 60."},
             },
         },
     },
     {
         "type": "function",
         "name": "smartolt_onu",
-        "description": (
-            "Consulta e depura ONU específica no SmartOLT (estritamente somente leitura, sanitizada LGPD). "
-            "Prefira 'buscar' (paginado no banco — aceita TRECHOS de serial/GPON/MAC como início, meio ou fim, "
-            "ex.: '71BF', 'D14E', 'ZTEG...', além de nome/login parcial, external_id e CTO/ODB), "
-            "'detalhes' (config/perfis no banco) e 'historico' (disponibilidade % e transições LOS/power_fail/offline "
-            "lidas do banco, até 365 dias). "
-            "ATENÇÃO DE COTA: use 'tempo_real' APENAS para depurar 1 única ONU sob demanda — NUNCA chame em loop "
-            "para múltiplas ONUs. Para 'mac' (search_by_mac), o parâmetro 'olt' é obrigatório."
-        ),
+        "description": "SmartOLT ONU (LGPD): buscar (paginado; aceita trecho SN início/meio/fim ex. '71BF', nome, external_id, CTO), detalhes, historico (banco, até 365d), tempo_real (APENAS 1 ONU sob demanda, NUNCA em loop) e mac (exige olt).",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {
-                    "type": "string",
-                    "enum": ["buscar", "detalhes", "historico", "tempo_real", "mac"],
-                    "description": "Operação sobre ONU no SmartOLT (padrão 'buscar').",
-                },
-                "external_id": {
-                    "type": "string",
-                    "description": "unique_external_id da ONU no SmartOLT (preferencial em detalhes/historico/tempo_real).",
-                },
-                "sn": {
-                    "type": "string",
-                    "description": "Número de série (SN) da ONU (ex.: 'ZTEG...', 'HWTC...').",
-                },
-                "nome": {
-                    "type": "string",
-                    "description": "Nome/login/identificador da ONU em modo='buscar'.",
-                },
-                "termo": {
-                    "type": "string",
-                    "description": (
-                        "Termo livre em modo='buscar' (aceita serial/MAC parcial — início, meio ou fim, ex.: '71BF' —, "
-                        "prefixos como 'GPON SN final 71BF', nome/login parcial, external_id ou nome da CTO/ODB). "
-                        "A ferramenta testa automaticamente sn, name, external_id e odb na ordem mais provável."
-                    ),
-                },
-                "mac": {
-                    "type": "string",
-                    "description": "Endereço MAC (12 hex) em modo='mac' (exige 'olt').",
-                },
-                "olt": {
-                    "type": "string",
-                    "description": "Nome ou ID da OLT (opcional em 'buscar'; obrigatório em 'mac').",
-                },
-                "board": {"type": "string", "description": "Slot/board opcional em 'buscar'."},
-                "port": {"type": "string", "description": "Porta PON opcional em 'buscar'."},
-                "zona": {"type": "string", "description": "Zona opcional em 'buscar'."},
-                "odb": {"type": "string", "description": "Splitter/CTO (ODB) opcional em 'buscar'."},
-                "vlan": {"type": "string", "description": "VLAN opcional em 'buscar'."},
-                "data_inicio": {
-                    "type": "string",
-                    "description": "Em modo='historico', data inicial YYYY-MM-DD (deixe vazio para últimas 24h).",
-                },
-                "data_fim": {
-                    "type": "string",
-                    "description": "Em modo='historico', data final YYYY-MM-DD (obrigatório junto com data_inicio).",
-                },
-                "incluir_completo": {
-                    "type": "boolean",
-                    "description": "Em modo='tempo_real', quando true consulta também a saída CLI completa (~5s, cache 90s).",
-                },
-                "limite": {
-                    "type": "integer",
-                    "description": "Máximo de itens em modo='buscar' (padrão 20, máx 50).",
-                },
+                "modo": {"type": "string", "enum": ["buscar", "detalhes", "historico", "tempo_real", "mac"]},
+                "termo": {"type": "string", "description": "Termo livre (testa sn/name/external_id/odb; limpa prefixo 'GPON SN final')."},
+                "external_id": {"type": "string"},
+                "sn": {"type": "string"},
+                "nome": {"type": "string"},
+                "mac": {"type": "string", "description": "12 hex; exige olt."},
+                "olt": {"type": "string", "description": "Obrigatório em mac."},
+                "board": {"type": "string"},
+                "port": {"type": "string"},
+                "zona": {"type": "string"},
+                "odb": {"type": "string"},
+                "vlan": {"type": "string"},
+                "data_inicio": {"type": "string", "description": "YYYY-MM-DD (vazio=24h)."},
+                "data_fim": {"type": "string", "description": "YYYY-MM-DD (junto com data_inicio)."},
+                "incluir_completo": {"type": "boolean", "description": "Em tempo_real, traz CLI sanitizada."},
+                "limite": {"type": "integer", "description": "Padrão 20, máx 50."},
             },
         },
     },
     {
         "type": "function",
         "name": "noc_diagnosticar_cliente",
-        "description": (
-            "Diagnóstico UNIFICADO em 1 chamada para um cliente/login/IP/serial/MAC: cruza IXC Provedor "
-            "(Radius, radpop fibra, contrato/bloqueio e O.S. abertas) + SmartOLT (ONU por SN/login via banco "
-            "paginado, sinal 1310/1490, CTO/ODB, status, se a PON está em queda ativa e histórico 24h) + "
-            "opcionalmente Ravicor BRAS (ping/jitter/perda de pacote da sessão PPPoE). Preferir esta ferramenta "
-            "sempre que o analista pedir para verificar um cliente específico."
-        ),
+        "description": "Diagnóstico UNIFICADO em 1 chamada: IXC + SmartOLT (ONU, sinal, CTO, outage PON, histórico 24h) + opcional Ravicor BRAS. Preferir sempre para consultar um cliente.",
         "parameters": {
             "type": "object",
             "properties": {
-                "termo": {
-                    "type": "string",
-                    "description": (
-                        "Login PPPoE (exato ou parcial), IP, MAC, serial/GPON da ONU (completo ou trecho — "
-                        "início, meio ou fim, ex.: '71BF'), '#id_cliente', CTO ou texto de alerta."
-                    ),
-                },
-                "incluir_historico_onu": {
-                    "type": "boolean",
-                    "description": "Quando true (padrão), inclui disponibilidade e quedas das últimas 24h no SmartOLT (lido do banco).",
-                },
-                "incluir_bras": {
-                    "type": "boolean",
-                    "description": "Quando true, consulta também ping/jitter/perda e sessão PPPoE no Ravicor BRAS (padrão false).",
-                },
+                "termo": {"type": "string", "description": "Login/SN parcial ou completo (ex.: '71BF'), IP, MAC, '#id' ou CTO."},
+                "incluir_historico_onu": {"type": "boolean", "description": "Padrão true."},
+                "incluir_bras": {"type": "boolean", "description": "Padrão false; true para ping/jitter/perda."},
             },
             "required": ["termo"],
         },
@@ -941,22 +536,12 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "noc_saude_e_logs",
-        "description": (
-            "Consulta o histórico recente do servidor webhook do NOC (logs/envios.jsonl e logs/webhook.log) "
-            "e opcionalmente testa a conectividade atual com Zabbix, IXC e Ravicor (SmartOLT exibe apenas "
-            "status de configuração e cota local, sem disparar heartbeat)."
-        ),
+        "description": "Logs recentes do webhook e saúde das APIs Zabbix/IXC/Ravicor (SmartOLT só exibe config/cota, sem heartbeat).",
         "parameters": {
             "type": "object",
             "properties": {
-                "ultimos_envios": {
-                    "type": "integer",
-                    "description": "Quantos lotes recentes do webhook retornar (padrão 10, máx 30).",
-                },
-                "testar_apis": {
-                    "type": "boolean",
-                    "description": "Quando true, executa ping de leitura nas APIs do Zabbix e do IXC.",
-                },
+                "ultimos_envios": {"type": "integer", "description": "Padrão 10, máx 30."},
+                "testar_apis": {"type": "boolean"},
             },
         },
     },

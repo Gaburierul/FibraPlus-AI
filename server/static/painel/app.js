@@ -2252,7 +2252,16 @@
   });
 
   document.querySelectorAll(".starter-card").forEach((card) => {
-    card.addEventListener("click", () => enviarPergunta(card.dataset.prompt));
+    card.addEventListener("click", () => {
+      if (card.dataset.prefill) {
+        el.inputMensagem.value = card.dataset.prefill;
+        ajustarAlturaTextarea();
+        el.inputMensagem.focus();
+        el.inputMensagem.setSelectionRange(el.inputMensagem.value.length, el.inputMensagem.value.length);
+        return;
+      }
+      if (card.dataset.prompt) enviarPergunta(card.dataset.prompt);
+    });
   });
 
   el.listaConversas.addEventListener("click", (e) => {

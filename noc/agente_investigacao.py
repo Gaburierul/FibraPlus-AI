@@ -8,6 +8,7 @@ entre ``gemini-4-hydrogen`` (padrão rápido/equilibrado) e ``gemini-4-neon``
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import time
@@ -89,12 +90,13 @@ def resolver_modelo(modelo_solicitado: str | None = None) -> tuple[str, str]:
     return escolha, MODELOS_DISPONIVEIS[escolha]["thinking_padrao"]
 
 
-def _instrucao_sistema_chat() -> str:
+@functools.lru_cache(maxsize=2)
+def _instrucao_sistema_chat_cache(mtime_regras: float) -> str:
+    del mtime_regras  # usado apenas para invalidar o cache se o arquivo de regras mudar
     regras = REGRAS_TAGS.read_text(encoding="utf-8") if REGRAS_TAGS.exists() else ""
-    agora = datetime.now(FUSO).strftime("%d/%m/%Y %H:%M:%S (America/Campo_Grande, UTC-4)")
     return f"""
 Você é o assistente técnico de investigação de incidentes do NOC da FibraPlus.
-Data e hora atuais: {agora}.
+Fuso horário oficial: America/Campo_Grande (UTC-4). A data e hora atuais acompanham a pergunta do turno.
 
 ## Seu papel
 Ajudar o analista de NOC a investigar incidentes, checar equipamentos, analisar histórico de
@@ -137,11 +139,26 @@ Ravicor e o SmartOLT usando EXCLUSIVAMENTE as ferramentas somente leitura dispon
 """.strip()
 
 
+def _instrucao_sistema_chat() -> str:
+    """Retorna a instrução de sistema estática (preserva o cache implícito de prefixo do Gemini)."""
+    try:
+        mtime = REGRAS_TAGS.stat().st_mtime if REGRAS_TAGS.exists() else 0.0
+    except OSError:
+        mtime = 0.0
+    return _instrucao_sistema_chat_cache(mtime)
+
+
 def _montar_historico_inicial(
     historico_mensagens: list[dict[str, Any]],
     pergunta_atual: str,
+    *,
+    agora: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Converte mensagens salvas no SQLite para o formato ``input`` da Interactions API."""
+    """Converte mensagens salvas no SQLite para o formato ``input`` da Interactions API.
+
+    O carimbo de data/hora vai apenas na pergunta atual para manter ``system_instruction``,
+    ``tools`` e os turnos anteriores 100% estáveis no cache de prefixo do modelo.
+    """
     steps: list[dict[str, Any]] = []
     for msg in historico_mensagens[-MAX_MENSAGENS_HISTORICO:]:
         papel = msg.get("papel", "")
@@ -152,7 +169,10 @@ def _montar_historico_inicial(
             steps.append({"type": "user_input", "content": [{"type": "text", "text": texto}]})
         elif papel == "assistant":
             steps.append({"type": "model_output", "content": [{"type": "text", "text": texto}]})
-    steps.append({"type": "user_input", "content": [{"type": "text", "text": pergunta_atual.strip()}]})
+    ref = agora if agora is not None else datetime.now(FUSO)
+    carimbo = ref.strftime("%d/%m/%Y %H:%M (America/Campo_Grande, UTC-4)")
+    texto_atual = f"[Data/hora atual: {carimbo}]\n{pergunta_atual.strip()}"
+    steps.append({"type": "user_input", "content": [{"type": "text", "text": texto_atual}]})
     return steps
 
 

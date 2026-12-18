@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Optional
@@ -12,6 +14,21 @@ from dotenv import load_dotenv
 
 RAIZ = Path(__file__).resolve().parent.parent
 load_dotenv(RAIZ / ".env")
+
+_BREAKER_LOCK = threading.Lock()
+_BREAKER_ZABBIX: dict[str, tuple[int, float]] = {}  # url -> (erros_consecutivos, cooldown_until)
+_BREAKER_THRESHOLD = 3
+_BREAKER_COOLDOWN_S = 30.0
+
+
+class ZabbixErro(RuntimeError):
+    """Erro operacional da API Zabbix sem expor URL interna nem token."""
+
+
+def limpar_estado_zabbix() -> None:
+    """Reseta o disjuntor em memória do Zabbix (útil em testes)."""
+    with _BREAKER_LOCK:
+        _BREAKER_ZABBIX.clear()
 
 class ZabbixClient:
     """
@@ -68,15 +85,56 @@ class ZabbixClient:
             "jsonrpc": "2.0",
             "method": method,
             "params": params,
-            "id": 1
+            "id": 1,
         }
-        
-        response = self._session.post(self.url, json=payload, headers=self.headers, timeout=self.timeout)
-        response.raise_for_status()
-        data = response.json()
+        chave_url = str(getattr(self, "url", "") or "")
+        agora = time.monotonic()
+        with _BREAKER_LOCK:
+            erros_seq, ate = _BREAKER_ZABBIX.get(chave_url, (0, 0.0))
+            if agora < ate:
+                espera = max(1, round(ate - agora))
+                raise ZabbixErro(
+                    f"Zabbix temporariamente em pausa ({erros_seq} falhas seguidas); aguarde {espera}s."
+                )
+
+        def _marcar_falha() -> None:
+            t_now = time.monotonic()
+            with _BREAKER_LOCK:
+                n, _ = _BREAKER_ZABBIX.get(chave_url, (0, 0.0))
+                n += 1
+                _BREAKER_ZABBIX[chave_url] = (n, t_now + _BREAKER_COOLDOWN_S if n >= _BREAKER_THRESHOLD else 0.0)
+
+        try:
+            response = self._session.post(self.url, json=payload, headers=self.headers, timeout=self.timeout)
+        except requests.Timeout:
+            _marcar_falha()
+            raise ZabbixErro(f"Timeout ({self.timeout:g}s) ao consultar {method} no Zabbix.") from None
+        except requests.RequestException as exc:
+            _marcar_falha()
+            raise ZabbixErro(f"Falha de conexão com o Zabbix ({type(exc).__name__}).") from None
+
+        if response.status_code in {401, 403}:
+            raise ZabbixErro(f"Autenticação/permissão recusada pelo Zabbix (HTTP {response.status_code}).")
+        if response.status_code == 429:
+            _marcar_falha()
+            raise ZabbixErro(f"Limite de requisições atingido no Zabbix em {method} (HTTP 429).")
+        if response.status_code >= 500:
+            _marcar_falha()
+            raise ZabbixErro(f"Zabbix retornou HTTP {response.status_code} em {method}.")
+        if not response.ok:
+            raise ZabbixErro(f"Zabbix retornou HTTP {response.status_code} em {method}.")
+
+        try:
+            data = response.json()
+        except ValueError:
+            _marcar_falha()
+            raise ZabbixErro(f"Resposta inválida da API Zabbix em {method}: esperado JSON-RPC.") from None
         if not isinstance(data, dict):
             raise ValueError("Resposta inválida da API Zabbix: esperado um objeto JSON-RPC.")
-        
+
+        with _BREAKER_LOCK:
+            _BREAKER_ZABBIX.pop(chave_url, None)
+
         if "error" in data:
             error_data = data["error"]
             if isinstance(error_data, dict):
@@ -85,11 +143,11 @@ class ZabbixClient:
                 )
             else:
                 detalhe = str(error_data)
-            raise RuntimeError(f"Erro na API Zabbix: {detalhe or 'erro JSON-RPC sem detalhe'}")
+            raise ZabbixErro(f"Erro na API Zabbix: {detalhe or 'erro JSON-RPC sem detalhe'}")
 
         if "result" not in data:
             raise ValueError("Resposta inválida da API Zabbix: campo result ausente.")
-            
+
         return data.get("result")
 
     def get_hosts(self, search: Optional[str] = None, limit: int = 50,

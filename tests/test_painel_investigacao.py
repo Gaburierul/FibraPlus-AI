@@ -1060,3 +1060,92 @@ def test_painel_rotas_rapidas_flow_e_ravicor(monkeypatch):
 
     # Modo inválido rejeitado pelo FastAPI (422)
     assert client.get("/api/rapido/flow?modo=mitigate").status_code == 422
+
+
+def test_system_prompt_estatico_para_prefix_cache_e_schemas_intactos():
+    from datetime import datetime
+    from noc.agente_investigacao import _instrucao_sistema_chat, _montar_historico_inicial
+    from noc.ferramentas_noc import ROTULOS_FERRAMENTAS, TOOLS_DECLARATIONS, _HANDLERS
+
+    s1 = _instrucao_sistema_chat()
+    s2 = _instrucao_sistema_chat()
+    assert s1 == s2
+    assert "Data e hora atuais:" not in s1
+
+    hist = [
+        {"papel": "user", "conteudo": "Pergunta antiga"},
+        {"papel": "assistant", "conteudo": "Resposta antiga"},
+    ]
+    steps = _montar_historico_inicial(hist, "Pergunta nova", agora=datetime(2026, 12, 18, 14, 30))
+    assert steps[0]["content"][0]["text"] == "Pergunta antiga"
+    assert steps[1]["content"][0]["text"] == "Resposta antiga"
+    assert steps[2]["content"][0]["text"].startswith("[Data/hora atual: 18/12/2026 14:30")
+    assert steps[2]["content"][0]["text"].endswith("Pergunta nova")
+
+    nomes = {t["name"] for t in TOOLS_DECLARATIONS}
+    assert nomes == set(_HANDLERS) == set(ROTULOS_FERRAMENTAS)
+    assert len(nomes) == 19
+
+
+def test_ravicor_cache_erros_sanitizados_e_disjuntor(monkeypatch):
+    import pytest
+    import requests
+    from clients.ravicor import RavicorClient, RavicorErro, limpar_cache_ravicor
+
+    limpar_cache_ravicor()
+    monkeypatch.setenv("RAVICOR_URL", "https://ravi-interno.example.com/api/api.php")
+    monkeypatch.setenv("RAVICOR_TOKEN", "segredo_ravi_123")
+
+    ok_resp = MagicMock(status_code=200, ok=True)
+    ok_resp.json.return_value = {"olts": [{"id": 1, "name": "OLT-1"}]}
+
+    with patch("clients.ravicor.requests.Session.post", return_value=ok_resp) as post:
+        with RavicorClient() as c1, RavicorClient() as c2:
+            assert len(c1.list_olts()) == 1
+            assert len(c2.list_olts()) == 1
+        assert post.call_count == 1
+
+    # Erro 500 e timeout não vazam URL nem token; após 3 falhas abre disjuntor
+    limpar_cache_ravicor()
+    err_resp = MagicMock(status_code=502, ok=False)
+    with patch("clients.ravicor.requests.Session.post", side_effect=[err_resp, requests.Timeout("x"), requests.Timeout("y")]) as post_err:
+        with RavicorClient() as cli:
+            for _ in range(3):
+                with pytest.raises(RavicorErro) as exc:
+                    cli.get_capabilities()
+                assert "ravi-interno" not in str(exc.value)
+                assert "segredo_ravi_123" not in str(exc.value)
+            # 4ª chamada bloqueada pelo disjuntor sem bater na rede
+            with pytest.raises(RavicorErro) as exc_cd:
+                cli.get_capabilities()
+            assert "pausa" in str(exc_cd.value)
+        assert post_err.call_count == 3
+    limpar_cache_ravicor()
+
+
+def test_zabbix_erros_sanitizados_disjuntor_e_telegram_repr(monkeypatch):
+    import pytest
+    import requests
+    from clients.telegram import TelegramClient
+    from clients.zabbix import ZabbixErro, limpar_estado_zabbix
+
+    limpar_estado_zabbix()
+    monkeypatch.setenv("ZABBIX_URL", "https://zbx-interno.example.com/api_jsonrpc.php")
+    monkeypatch.setenv("ZABBIX_TOKEN", "segredo_zbx_456")
+
+    with patch("clients.zabbix.requests.Session.post", side_effect=requests.Timeout("t")) as post_z:
+        with ZabbixClient() as zbx:
+            for _ in range(3):
+                with pytest.raises(ZabbixErro) as exc:
+                    zbx.get_hosts(limit=1)
+                assert "zbx-interno" not in str(exc.value)
+                assert "segredo_zbx_456" not in str(exc.value)
+            with pytest.raises(ZabbixErro) as exc_cd:
+                zbx.get_hosts(limit=1)
+            assert "pausa" in str(exc_cd.value)
+        assert post_z.call_count == 3
+    limpar_estado_zabbix()
+
+    tg = TelegramClient(token="123456:SEGREDO_TG")
+    assert "SEGREDO_TG" not in repr(tg)
+
