@@ -131,16 +131,26 @@ class IXCErro(RuntimeError):
 
 # Formato típico do Zabbix: "Cliente: joao-silva -> Esta down : -80"
 _LOGIN_ALERTA_RE = re.compile(r"cliente:\s*(\S+?)(?:\s*-?>|\s|$)", re.IGNORECASE)
+# Prefixos naturais digitados por analistas: "GPON SN final 71BF", "SN: ZTEG...", "MAC: AA:BB"
+_PREFIXO_TERMO_RE = re.compile(
+    r"^(?:(?:gpon|epon|onu|ont|serial|sn|s/n|mac|final|termino|término|terminado\s+em|login|ip|id)\s*(?::|=|-|#|\s)\s*)+",
+    re.IGNORECASE,
+)
 
 
 def extrair_termo_busca(texto: str) -> str:
-    """Extrai o login de um texto de alerta do Zabbix ou devolve o próprio termo limpo.
+    """Extrai o login de um alerta Zabbix ou limpa prefixos como ``GPON SN final 71BF``.
 
-    Preserva logins com hífen (ex.: ``joao-silva``), cortando apenas no separador ``->``.
+    Preserva logins com hífen (ex.: ``joao-silva``) e prefixo ``#id_cliente`` (ex.: ``#1234``).
     """
     limpo = " ".join(str(texto or "").split())
     m = _LOGIN_ALERTA_RE.search(limpo)
-    return m.group(1).strip() if m else limpo
+    if m:
+        return m.group(1).strip()
+    if limpo.startswith("#") and limpo[1:].isdigit():
+        return limpo
+    sem_prefixo = _PREFIXO_TERMO_RE.sub("", limpo).strip()
+    return sem_prefixo if sem_prefixo else limpo
 
 
 def _mascarar_texto_livre(texto: str, limite: int = 160) -> str:
@@ -400,9 +410,9 @@ class IXCClient:
             achados = self.listar("radusuarios", "ip", termo, oper="=", rp=rp)
             if achados:
                 return achados
-        # 4. Busca parcial por login (like), somente quando solicitada
+        # 4. Busca parcial por login (no IXC Webservice v1, "L" = LIKE '%valor%')
         if permitir_parcial:
-            return self.listar("radusuarios", "login", termo, oper="like", rp=rp)
+            return self.listar("radusuarios", "login", termo, oper="L", rp=rp)
         return []
 
     def buscar_fibra(
@@ -413,6 +423,7 @@ class IXCClient:
         login_nome: str | None = None,
         id_cliente: str | None = None,
         serial_ou_mac: str | None = None,
+        permitir_parcial: bool = False,
         rp: int = 10,
     ) -> list[dict[str, Any]]:
         """Busca dados ópticos sincronizados em ``radpop_radio_cliente_fibra``."""
@@ -429,8 +440,30 @@ class IXCClient:
             if res:
                 return res
         if serial_ou_mac:
-            for campo in ("mac", "nome", "onu_numero"):
-                res = self.listar("radpop_radio_cliente_fibra", campo, serial_ou_mac, oper="=", rp=rp)
+            bruto = serial_ou_mac.strip()
+            compacto = re.sub(r"[^0-9A-Za-z]", "", bruto)
+            # Evita coerção implícita do MySQL (ex.: onu_numero = '71BF' virando 71)
+            campos_exatos = ["mac", "nome"]
+            if bruto.isdigit():
+                campos_exatos.append("onu_numero")
+            for campo in campos_exatos:
+                res = self.listar("radpop_radio_cliente_fibra", campo, bruto, oper="=", rp=rp)
+                if res:
+                    return res
+            if compacto and compacto != bruto:
+                res = self.listar("radpop_radio_cliente_fibra", "mac", compacto, oper="=", rp=rp)
+                if res:
+                    return res
+            if permitir_parcial and len(compacto or bruto) >= 3:
+                alvo_mac = compacto if compacto and ":" not in bruto else bruto
+                res = self.listar("radpop_radio_cliente_fibra", "mac", alvo_mac, oper="L", rp=rp)
+                if res:
+                    return res
+                if compacto and compacto != alvo_mac:
+                    res = self.listar("radpop_radio_cliente_fibra", "mac", compacto, oper="L", rp=rp)
+                    if res:
+                        return res
+                res = self.listar("radpop_radio_cliente_fibra", "nome", bruto, oper="L", rp=rp)
                 if res:
                     return res
         if id_cliente and id_cliente != "0":
@@ -540,7 +573,7 @@ class IXCClient:
         if ponid and ponid.strip():
             return self.listar("radpop_radio_cliente_fibra", "ponid", ponid.strip(), oper="=", rp=rp_safe)
         if bairro and bairro.strip():
-            return self.listar("radpop_radio_cliente_fibra", "bairro", bairro.strip(), oper="like", rp=rp_safe)
+            return self.listar("radpop_radio_cliente_fibra", "bairro", bairro.strip(), oper="L", rp=rp_safe)
         if id_transmissor and id_transmissor.strip():
             return self.listar(
                 "radpop_radio_cliente_fibra", "id_transmissor", id_transmissor.strip(), oper="=", rp=rp_safe
@@ -557,7 +590,7 @@ class IXCClient:
         """Consulta Ordens de Serviço recentes em ``su_oss_chamado`` (sanitizadas LGPD)."""
         rp_safe = max(1, min(rp, 50))
         if termo_titulo and termo_titulo.strip():
-            registros = self.listar("su_oss_chamado", "titulo", termo_titulo.strip(), oper="like", rp=rp_safe)
+            registros = self.listar("su_oss_chamado", "titulo", termo_titulo.strip(), oper="L", rp=rp_safe)
         elif status and status.strip():
             registros = self.listar("su_oss_chamado", "status", status.strip().upper(), oper="=", rp=rp_safe)
         else:
@@ -600,8 +633,43 @@ class IXCClient:
                         diag.logins = self.listar("radusuarios", "id", id_login, oper="=", rp=5)
                     elif login_onu:
                         diag.logins = self.listar("radusuarios", "login", login_onu, oper="=", rp=5)
-            if not diag.logins and not diag.fibra_onus:
-                parciais = self.listar("radusuarios", "login", termo_limpo, oper="like", rp=5)
+            if not diag.logins and not diag.fibra_onus and len(termo_limpo) >= 3:
+                # 3a. Busca parcial por serial/MAC na fibra (início, meio ou fim — ex.: "71BF")
+                termo_compacto = re.sub(r"[^0-9A-Za-z]", "", termo_limpo)
+                parciais_f: list[dict[str, Any]] = []
+                if len(termo_compacto) >= 3 and " " not in termo_limpo and any(c.isdigit() for c in termo_compacto):
+                    alvo_mac = termo_compacto if ":" not in termo_limpo else termo_limpo
+                    parciais_f = self.listar("radpop_radio_cliente_fibra", "mac", alvo_mac, oper="L", rp=10)
+                    if not parciais_f and termo_compacto != alvo_mac:
+                        parciais_f = self.listar("radpop_radio_cliente_fibra", "mac", termo_compacto, oper="L", rp=10)
+                if len(parciais_f) == 1:
+                    diag.fibra_onus.extend(parciais_f)
+                    sn_hit = parciais_f[0].get("mac") or parciais_f[0].get("serial") or "?"
+                    diag.avisos.append(f"ONU localizada por busca parcial: '{sn_hit}'.")
+                    id_login = parciais_f[0].get("id_login", "")
+                    login_onu = parciais_f[0].get("nome", "")
+                    if id_login and id_login != "0":
+                        diag.logins = self.listar("radusuarios", "id", id_login, oper="=", rp=5)
+                    elif login_onu:
+                        diag.logins = self.listar("radusuarios", "login", login_onu, oper="=", rp=5)
+                elif len(parciais_f) > 1:
+                    diag.fibra_onus = parciais_f
+                    diag.encontrado = True
+                    diag.status_operacional = "BUSCA_AMBIGUA"
+                    itens = ", ".join(
+                        str(f.get("mac") or f.get("nome") or "?") for f in parciais_f[:6]
+                    )
+                    diag.resumo = (
+                        f"A busca parcial por '{termo_limpo}' retornou {len(parciais_f)} ONUs "
+                        f"({itens}); informe mais caracteres do serial ou o login exato."
+                    )
+                    return diag
+
+            if not diag.logins and not diag.fibra_onus and len(termo_limpo) >= 2:
+                # 3b. Busca parcial por login (e MAC no Radius como fallback)
+                parciais = self.listar("radusuarios", "login", termo_limpo, oper="L", rp=10)
+                if not parciais and len(termo_limpo) >= 4 and re.fullmatch(r"[0-9A-Fa-f:\-]+", termo_limpo):
+                    parciais = self.listar("radusuarios", "mac", termo_limpo, oper="L", rp=10)
                 if len(parciais) == 1:
                     diag.logins = parciais
                     diag.avisos.append(
@@ -612,7 +680,7 @@ class IXCClient:
                     diag.logins = parciais
                     diag.encontrado = True
                     diag.status_operacional = "BUSCA_AMBIGUA"
-                    nomes = ", ".join(p.get("login", "?") for p in parciais[:5])
+                    nomes = ", ".join(p.get("login", "?") for p in parciais[:6])
                     diag.resumo = (
                         f"A busca parcial por '{termo_limpo}' retornou {len(parciais)} logins "
                         f"({nomes}); informe o login exato."

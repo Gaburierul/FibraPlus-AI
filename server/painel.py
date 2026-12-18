@@ -326,26 +326,32 @@ async def rapido_ixc(termo: str = Query(..., min_length=1, max_length=120)) -> J
                 if ok_rad:
                     sessoes = json.loads(raw_rad).get("sessoes") or []
         diag["sessoes_radius"] = sessoes
-        # Enriquece automaticamente com SmartOLT (1 chamada paginada no banco, sem tocar OLT ao vivo)
+        # Enriquece automaticamente com SmartOLT (busca flexível paginada no banco, sem tocar OLT ao vivo)
         smartolt_onu: dict[str, Any] | None = None
+        smartolt_candidatos: list[dict[str, Any]] = []
         smartolt_outage: dict[str, Any] | None = None
         if ok and smartolt_configurado():
             try:
                 fibra = diag.get("fibra_onus") or []
                 sn_so = ""
-                for f_item in fibra:
-                    if isinstance(f_item, dict):
-                        cand_sn = str(f_item.get("serial") or f_item.get("mac") or "").strip()
-                        if len(cand_sn) >= 8:
-                            sn_so = cand_sn
-                            break
+                if diag.get("status_operacional") != "BUSCA_AMBIGUA":
+                    for f_item in fibra:
+                        if isinstance(f_item, dict):
+                            cand_sn = str(f_item.get("serial") or f_item.get("mac") or "").strip()
+                            if len(cand_sn) >= 8:
+                                sn_so = cand_sn
+                                break
                 logins = diag.get("logins") or []
-                login_so = str(logins[0].get("login") or "").strip() if logins and isinstance(logins[0], dict) else ""
-                args_so: dict[str, Any] = {"modo": "buscar", "limite": 2}
+                login_so = (
+                    str(logins[0].get("login") or "").strip()
+                    if diag.get("status_operacional") != "BUSCA_AMBIGUA" and logins and isinstance(logins[0], dict)
+                    else ""
+                )
+                args_so: dict[str, Any] = {"modo": "buscar", "limite": 10}
                 if sn_so:
                     args_so["sn"] = sn_so
                 elif login_so:
-                    args_so["nome"] = login_so
+                    args_so["termo"] = login_so
                 else:
                     args_so["termo"] = termo
                 ok_so, raw_so, _ = executar_ferramenta("smartolt_onu", args_so)
@@ -353,8 +359,20 @@ async def rapido_ixc(termo: str = Query(..., min_length=1, max_length=120)) -> J
                     onus_so = json.loads(raw_so).get("onus") or []
                     if sn_so and onus_so:
                         smartolt_onu = onus_so[0]
-                    elif not sn_so and len(onus_so) == 1:
+                    elif len(onus_so) == 1:
                         smartolt_onu = onus_so[0]
+                        # Ponte reversa: se o IXC não achou antes, tenta o SN exato da ONU única
+                        if diag.get("status_operacional") == "NAO_ENCONTRADO" and smartolt_onu.get("sn"):
+                            ok_rev, raw_rev, _ = executar_ferramenta(
+                                "ixc_diagnosticar_cliente", {"termo": str(smartolt_onu["sn"])}
+                            )
+                            if ok_rev:
+                                diag_rev = json.loads(raw_rev)
+                                if diag_rev.get("encontrado"):
+                                    diag = diag_rev
+                                    diag["sessoes_radius"] = sessoes
+                    elif len(onus_so) > 1:
+                        smartolt_candidatos = onus_so[:10]
                 if smartolt_onu and smartolt_onu.get("olt_id") is not None:
                     ok_out, raw_out, _ = executar_ferramenta("smartolt_olts", {"modo": "outages", "limite": 40})
                     if ok_out:
@@ -368,6 +386,7 @@ async def rapido_ixc(termo: str = Query(..., min_length=1, max_length=120)) -> J
             except Exception:  # noqa: BLE001
                 pass
         diag["smartolt_onu"] = smartolt_onu
+        diag["smartolt_candidatos"] = smartolt_candidatos
         diag["smartolt_outage_pon"] = smartolt_outage
         return JSONResponse(diag, status_code=200 if ok else 502)
 

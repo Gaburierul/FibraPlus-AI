@@ -819,7 +819,7 @@
       const atualizarControlesSo = () => {
         selNivel.classList.toggle("hidden", soModo !== "sinal_baixo");
         if (soModo === "buscar") {
-          inpTermo.placeholder = "Digite serial (SN), nome/login ou external_id da ONU...";
+          inpTermo.placeholder = "Serial (início/meio/fim, ex.: 71BF), nome/login, external_id ou CTO...";
           btnGo.textContent = "Buscar";
         } else {
           inpTermo.placeholder = "Filtrar por nome ou ID da OLT (opcional)...";
@@ -906,7 +906,7 @@
       el.quickPanelTitle.textContent = "Diagnóstico direto no IXC Provedor";
       el.quickPanelSub.textContent = "Busca sanitizada (LGPD) por login PPPoE, MAC, serial de ONU, IP ou #id_cliente + radacct.";
       el.quickPanelControls.innerHTML = `
-        <input class="quick-input" id="q-ixc-termo" placeholder="Ex.: login_cliente, ZTEG..., 100.80.x.x ou #12345" />
+        <input class="quick-input" id="q-ixc-termo" placeholder="Login (parcial/exato), serial/MAC (ex.: 71BF), IP, CTO ou #12345" />
         <button class="btn-primary btn-sm" id="q-ixc-go" type="button">Consultar IXC</button>`;
       el.quickPanelBody.innerHTML = `<p style="color:var(--text-muted);margin:0;">Informe um login, MAC, serial da ONU, IP ou <code>#id_cliente</code> acima e clique em <strong>Consultar IXC</strong>.</p>`;
       const inp = document.getElementById("q-ixc-termo");
@@ -1105,6 +1105,7 @@
         .join("");
 
       const soOnu = d.smartolt_onu || null;
+      const soCands = d.smartolt_candidatos || [];
       const soOut = d.smartolt_outage_pon || null;
       let smartoltHtml = "";
       if (soOnu) {
@@ -1134,6 +1135,26 @@
             </tr></tbody>
           </table></div>
           <div id="q-ixc-so-detalhe"></div>`;
+      } else if (soCands.length) {
+        const candRows = soCands
+          .map(
+            (c) => `<tr>
+              <td class="mono">${esc(c.olt || c.olt_id || "-")}</td>
+              <td class="mono">${esc(c.pon || "-")}/${esc(c.onu ?? "-")}</td>
+              <td class="mono">${esc(c.sn || "-")}</td>
+              <td>${esc(c.nome || c.username || "-")}</td>
+              <td class="mono">${esc(c.odb || "-")}</td>
+              <td><span class="badge ${String(c.status || "").toLowerCase() === "online" ? "badge-ok" : "badge-warn"}">${esc(c.status || "-")}</span></td>
+              <td><button class="btn-secondary btn-sm" data-ixc-pick="${esc(c.sn || c.username || c.nome || "")}" type="button" style="padding:3px 7px;font-size:11px;">Abrir</button></td>
+            </tr>`
+          )
+          .join("");
+        smartoltHtml = `
+          <h4 style="margin:10px 0 6px;font-size:13px;">Múltiplas ONUs encontradas no SmartOLT (${soCands.length})</h4>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>OLT</th><th>PON/ONU</th><th>Serial</th><th>Nome / Login</th><th>CTO / ODB</th><th>Status</th><th></th></tr></thead>
+            <tbody>${candRows}</tbody>
+          </table></div>`;
       }
 
       el.quickPanelBody.innerHTML = `
@@ -1152,6 +1173,14 @@
           btn.onclick = () => carregarDetalheOnuSmartOlt(btn.dataset.ixcSoAct, btn.dataset.ixcSoEid, detEl);
         });
       }
+      el.quickPanelBody.querySelectorAll("[data-ixc-pick]").forEach((btn) => {
+        btn.onclick = () => {
+          const val = btn.dataset.ixcPick;
+          const inp = document.getElementById("q-ixc-termo");
+          if (inp && val) inp.value = val;
+          if (val) executarQuickIxc(val);
+        };
+      });
     } catch (err) {
       el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
     }
@@ -1884,10 +1913,14 @@
         })
         .join("");
       const colSpan = isBuscar ? 8 : 7;
+      const campoInfo = isBuscar && d.campo_encontrado
+        ? `<div class="kpi-card"><span class="kpi-label">Encontrado por</span><span class="kpi-val" style="font-size:15px;">${esc(d.campo_encontrado)}</span></div>`
+        : "";
       el.quickPanelBody.innerHTML = `${banner}
         <div class="kpi-row">
           <div class="kpi-card"><span class="kpi-label">Total encontrado (paginado)</span><span class="kpi-val">${esc(d.total_items ?? (d.onus || []).length)}</span></div>
           <div class="kpi-card"><span class="kpi-label">Exibindo</span><span class="kpi-val">${esc((d.onus || []).length)}</span></div>
+          ${campoInfo}
         </div>
         <div class="table-wrap"><table class="noc-table">
           <thead><tr><th>OLT</th><th>PON/ONU</th><th>Serial</th><th>Nome / Login</th><th>CTO / ODB</th><th>Status</th><th>Sinal (1310)</th>${isBuscar ? "<th>Ações (1 ONU)</th>" : ""}</tr></thead>

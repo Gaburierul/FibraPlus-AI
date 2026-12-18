@@ -16,6 +16,7 @@ Diretrizes de segurança:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -838,8 +839,10 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
         "name": "smartolt_onu",
         "description": (
             "Consulta e depura ONU específica no SmartOLT (estritamente somente leitura, sanitizada LGPD). "
-            "Prefira 'buscar' (paginado no banco, 1 chamada), 'detalhes' (config/perfis no banco) e "
-            "'historico' (disponibilidade % e transições LOS/power_fail/offline lidas do banco, até 365 dias). "
+            "Prefira 'buscar' (paginado no banco — aceita TRECHOS de serial/GPON/MAC como início, meio ou fim, "
+            "ex.: '71BF', 'D14E', 'ZTEG...', além de nome/login parcial, external_id e CTO/ODB), "
+            "'detalhes' (config/perfis no banco) e 'historico' (disponibilidade % e transições LOS/power_fail/offline "
+            "lidas do banco, até 365 dias). "
             "ATENÇÃO DE COTA: use 'tempo_real' APENAS para depurar 1 única ONU sob demanda — NUNCA chame em loop "
             "para múltiplas ONUs. Para 'mac' (search_by_mac), o parâmetro 'olt' é obrigatório."
         ),
@@ -865,7 +868,11 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
                 },
                 "termo": {
                     "type": "string",
-                    "description": "Termo livre opcional em modo='buscar' (se parecer SN busca por sn; senão por name).",
+                    "description": (
+                        "Termo livre em modo='buscar' (aceita serial/MAC parcial — início, meio ou fim, ex.: '71BF' —, "
+                        "prefixos como 'GPON SN final 71BF', nome/login parcial, external_id ou nome da CTO/ODB). "
+                        "A ferramenta testa automaticamente sn, name, external_id e odb na ordem mais provável."
+                    ),
                 },
                 "mac": {
                     "type": "string",
@@ -914,7 +921,10 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
             "properties": {
                 "termo": {
                     "type": "string",
-                    "description": "Login PPPoE, IP, MAC, serial (SN) da ONU, '#id_cliente' ou texto de alerta.",
+                    "description": (
+                        "Login PPPoE (exato ou parcial), IP, MAC, serial/GPON da ONU (completo ou trecho — "
+                        "início, meio ou fim, ex.: '71BF'), '#id_cliente', CTO ou texto de alerta."
+                    ),
                 },
                 "incluir_historico_onu": {
                     "type": "boolean",
@@ -2809,37 +2819,104 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def _parece_serial_onu(texto: str) -> bool:
-    limpo = (texto or "").strip()
-    if len(limpo) < 8 or len(limpo) > 20 or " " in limpo:
+def _parece_trecho_serial(texto: str) -> bool:
+    """Identifica se o termo parece um serial GPON/EPON ou MAC (completo ou trecho como ``71BF``)."""
+    bruto = (texto or "").strip()
+    if not bruto or " " in bruto:
         return False
-    return bool(limpo[:4].isalpha() and any(c.isdigit() for c in limpo[4:])) or (
-        len(limpo) in {12, 16} and all(c in "0123456789abcdefABCDEF" for c in limpo)
-    )
+    compacto = re.sub(r"[^0-9A-Za-z]", "", bruto)
+    if not 3 <= len(compacto) <= 20:
+        return False
+    if "." in bruto or "@" in bruto or "_" in bruto:
+        return False
+    # MAC/serial com separadores (AA:BB:CC, E4-71-BF)
+    if (":" in bruto or "-" in bruto) and all(c in "0123456789abcdefABCDEF:-" for c in bruto):
+        return len(compacto) >= 4
+    # Prefixo de fabricante GPON (ZTEG, HWTC, FHTT, ALCL...) + dígitos
+    if len(compacto) >= 6 and compacto[:4].isalpha() and any(c.isdigit() for c in compacto[4:]):
+        return True
+    # Trecho hexadecimal contendo ao menos 1 dígito e 1 letra hex (ex.: 71BF, D14E71BF, 4E71)
+    if all(c in "0123456789abcdefABCDEF" for c in compacto):
+        tem_dig = any(c.isdigit() for c in compacto)
+        tem_hex = any(c.isalpha() for c in compacto)
+        return (tem_dig and tem_hex and len(compacto) >= 4) or len(compacto) in {12, 16}
+    return False
+
+
+# Alias mantido para compatibilidade interna
+_parece_serial_onu = _parece_trecho_serial
+
+
+def _buscar_onus_smartolt_flexivel(
+    so: Any,
+    termo_bruto: str,
+    *,
+    limite: int = 20,
+    filtros_extra: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str | None, str, list[str]]:
+    """Busca ONUs no SmartOLT (paginado) tentando ``sn``, ``name``, ``external_id`` e ``odb`` na melhor ordem."""
+    from clients.ixc import extrair_termo_busca
+
+    termo = extrair_termo_busca(termo_bruto)
+    sn_compacto = re.sub(r"[^0-9A-Za-z]", "", termo)
+    extra = {k: v for k, v in (filtros_extra or {}).items() if v is not None and str(v).strip() != ""}
+    odb_valido = bool(termo and len(termo) >= 2 and re.fullmatch(r"[A-Za-z0-9 _-]+", termo))
+
+    tentativas: list[tuple[str, str]] = []
+    if _parece_trecho_serial(termo):
+        tentativas.append(("sn", sn_compacto))
+        tentativas.append(("name", termo))
+        tentativas.append(("external_id", termo))
+        if odb_valido:
+            tentativas.append(("odb", termo))
+    else:
+        tentativas.append(("name", termo))
+        if " " not in termo and len(sn_compacto) >= 3:
+            tentativas.append(("sn", sn_compacto))
+        tentativas.append(("external_id", termo))
+        if odb_valido:
+            tentativas.append(("odb", termo))
+
+    campos_tentados: list[str] = []
+    ultimo_bruto: dict[str, Any] = {"page": 1, "page_size": limite, "total_items": 0, "total_pages": 1, "onus": [], "expired_olts": [], "meta": {}}
+    vistos: set[tuple[str, str]] = set()
+    for campo, valor in tentativas:
+        if not valor or (campo, valor) in vistos or campo in extra:
+            continue
+        vistos.add((campo, valor))
+        campos_tentados.append(campo)
+        try:
+            bruto = so.listar_onus(page=1, page_size=limite, **extra, **{campo: valor})
+        except Exception:  # noqa: BLE001
+            continue
+        ultimo_bruto = bruto
+        if bruto.get("onus"):
+            return bruto, campo, termo, campos_tentados
+    return ultimo_bruto, None, termo, campos_tentados
 
 
 def _resolver_external_id_onu(so: Any, args: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    from clients.ixc import extrair_termo_busca
+
     eid = str(args.get("external_id") or "").strip()
     if eid:
         return eid, None
-    sn = str(args.get("sn") or "").strip()
-    if not sn:
-        termo = str(args.get("termo") or "").strip()
-        if termo and _parece_serial_onu(termo):
-            sn = termo
+    sn = re.sub(r"[^0-9A-Za-z]", "", extrair_termo_busca(str(args.get("sn") or "")))
     if sn:
         achados = so.listar_onus(page=1, page_size=5, sn=sn)
         onus = achados.get("onus") or []
-        if onus:
+        if len(onus) == 1:
             return str(onus[0].get("unique_external_id") or ""), onus[0]
+        if len(onus) > 1:
+            return None, None
         por_sn = so.buscar_onu_por_sn(sn)
         onus_sn = por_sn.get("onus") or []
-        if onus_sn:
+        if len(onus_sn) == 1:
             return str(onus_sn[0].get("unique_external_id") or ""), onus_sn[0]
-    nome = str(args.get("nome") or args.get("termo") or "").strip()
-    if nome:
-        achados = so.listar_onus(page=1, page_size=5, name=nome)
-        onus = achados.get("onus") or []
+    termo = str(args.get("nome") or args.get("termo") or "").strip()
+    if termo:
+        bruto, _, _, _ = _buscar_onus_smartolt_flexivel(so, termo, limite=5)
+        onus = bruto.get("onus") or []
         if len(onus) == 1:
             return str(onus[0].get("unique_external_id") or ""), onus[0]
     return None, None
@@ -2871,18 +2948,40 @@ def _tool_smartolt_onu(args: dict[str, Any]) -> dict[str, Any]:
             return {"ok": True, "modo": "mac", **res, "cota": so.telemetria()}
 
         if modo == "buscar":
-            sn = str(args.get("sn") or "").strip() or None
+            from clients.ixc import extrair_termo_busca
+
+            sn_raw = str(args.get("sn") or "").strip()
+            sn = re.sub(r"[^0-9A-Za-z]", "", extrair_termo_busca(sn_raw)) if sn_raw else None
             eid = str(args.get("external_id") or "").strip() or None
             nome = str(args.get("nome") or "").strip() or None
             termo = str(args.get("termo") or "").strip()
-            if termo and not (sn or eid or nome):
-                if _parece_serial_onu(termo):
-                    sn = termo
-                else:
-                    nome = termo
             zona = str(args.get("zona") or args.get("zone") or "").strip() or None
             odb = str(args.get("odb") or "").strip() or None
             vlan = str(args.get("vlan") or "").strip() or None
+            filtros_extra = {
+                "olt_id": oid,
+                "board": args.get("board"),
+                "port": args.get("port"),
+                "zone": zona,
+                "odb": odb,
+                "vlan": vlan,
+            }
+            if termo and not (sn or eid or nome):
+                bruto, campo_hit, termo_limpo, campos_tentados = _buscar_onus_smartolt_flexivel(
+                    so, termo, limite=limite, filtros_extra=filtros_extra
+                )
+                return {
+                    "ok": True,
+                    "modo": "buscar",
+                    "termo_limpo": termo_limpo,
+                    "campo_encontrado": campo_hit,
+                    "campos_tentados": campos_tentados,
+                    "total_items": bruto["total_items"],
+                    "onus": [_resumir_onu_smartolt(o) for o in bruto["onus"]],
+                    "expired_olts": bruto.get("expired_olts") or [],
+                    "meta": bruto.get("meta"),
+                    "cota": so.telemetria(),
+                }
             if not any((sn, eid, nome, oid, zona, odb, vlan, args.get("board"), args.get("port"))):
                 return {
                     "ok": False,
@@ -2978,13 +3077,14 @@ def _tool_noc_diagnosticar_cliente(args: dict[str, Any]) -> dict[str, Any]:
     """Cruza IXC + SmartOLT (ONU + outage PON + histórico 24h) + opcionalmente Ravicor BRAS em 1 chamada."""
     import os
 
-    from clients.ixc import IXCClient
+    from clients.ixc import IXCClient, extrair_termo_busca
     from clients.smartolt import SmartOLTClient, smartolt_configurado
     from noc.enrich import _extrair_sn_diagnostico_ixc
 
-    termo = str(args.get("termo") or "").strip()
-    if not termo:
+    termo_bruto = str(args.get("termo") or "").strip()
+    if not termo_bruto:
         return {"ok": False, "erro": "Informe o parâmetro 'termo' (login, IP, MAC, serial ou '#id_cliente')."}
+    termo = extrair_termo_busca(termo_bruto)
     incluir_hist = bool(args.get("incluir_historico_onu", True))
     incluir_bras = bool(args.get("incluir_bras", False))
 
@@ -2999,16 +3099,15 @@ def _tool_noc_diagnosticar_cliente(args: dict[str, Any]) -> dict[str, Any]:
             diag = ixc.diagnosticar(termo)
         ixc_dict = diag.to_dict()
         fontes.append("ixc")
-        sn_candidato = _extrair_sn_diagnostico_ixc(diag)
-        if diag.logins and isinstance(diag.logins[0], dict):
-            login_candidato = str(diag.logins[0].get("login") or "").strip()
+        if diag.status_operacional != "BUSCA_AMBIGUA":
+            sn_candidato = _extrair_sn_diagnostico_ixc(diag)
+            if diag.logins and isinstance(diag.logins[0], dict):
+                login_candidato = str(diag.logins[0].get("login") or "").strip()
     except Exception as exc:  # noqa: BLE001
         avisos.append(f"IXC indisponível ({type(exc).__name__}): {str(exc)[:140]}")
 
-    if not sn_candidato and _parece_serial_onu(termo):
-        sn_candidato = termo
-
     smartolt_onu: dict[str, Any] | None = None
+    smartolt_candidatos: list[dict[str, Any]] = []
     outage_pon: dict[str, Any] | None = None
     historico_24h: dict[str, Any] | None = None
     cota_so: dict[str, Any] | None = None
@@ -3018,16 +3117,36 @@ def _tool_noc_diagnosticar_cliente(args: dict[str, Any]) -> dict[str, Any]:
             with SmartOLTClient() as so:
                 achados: list[dict[str, Any]] = []
                 if sn_candidato:
-                    achados = so.listar_onus(page=1, page_size=2, sn=sn_candidato).get("onus") or []
-                if not achados and (login_candidato or termo):
-                    alvo_nome = login_candidato or termo
-                    cand = so.listar_onus(page=1, page_size=2, name=alvo_nome).get("onus") or []
-                    if len(cand) == 1:
-                        achados = cand
+                    achados = so.listar_onus(page=1, page_size=5, sn=sn_candidato).get("onus") or []
+                if not achados and login_candidato:
+                    bruto_l, _, _, _ = _buscar_onus_smartolt_flexivel(so, login_candidato, limite=5)
+                    achados = bruto_l.get("onus") or []
+                if not achados and termo:
+                    bruto_t, _, _, _ = _buscar_onus_smartolt_flexivel(so, termo, limite=10)
+                    achados = bruto_t.get("onus") or []
                 fontes.append("smartolt")
-                if achados:
+                if len(achados) > 1 and not sn_candidato:
+                    smartolt_candidatos = [_resumir_onu_smartolt(o) for o in achados[:10]]
+                elif achados:
                     onu_bruta = achados[0]
                     smartolt_onu = _resumir_onu_smartolt(onu_bruta)
+                    # Ponte reversa: se IXC não localizou antes (ex.: busca por CTO ou trecho no SmartOLT),
+                    # reconsulta o IXC com o serial/username exato devolvido pelo SmartOLT.
+                    if ixc_dict.get("status_operacional") in {None, "NAO_ENCONTRADO"} and (
+                        smartolt_onu.get("sn") or smartolt_onu.get("username")
+                    ):
+                        chave_rev = str(smartolt_onu.get("sn") or smartolt_onu.get("username"))
+                        try:
+                            with IXCClient() as ixc_rev:
+                                diag_rev = ixc_rev.diagnosticar(chave_rev)
+                            if diag_rev.encontrado:
+                                ixc_dict = diag_rev.to_dict()
+                                if "ixc" not in fontes:
+                                    fontes.insert(0, "ixc")
+                                if diag_rev.logins and isinstance(diag_rev.logins[0], dict):
+                                    login_candidato = str(diag_rev.logins[0].get("login") or "").strip()
+                        except Exception:  # noqa: BLE001
+                            pass
                     oid = str(onu_bruta.get("olt_id") or "")
                     pon_str = f"{onu_bruta.get('board', '?')}/{onu_bruta.get('port', '?')}"
                     try:
@@ -3085,6 +3204,9 @@ def _tool_noc_diagnosticar_cliente(args: dict[str, Any]) -> dict[str, Any]:
         s = historico_24h["summary"]
         partes_conc.append(f"24h: {s.get('online_percent', '?')}% online ({s.get('interruptions', 0)} interrupções)")
 
+    if smartolt_candidatos:
+        partes_conc.append(f"SmartOLT: {len(smartolt_candidatos)} ONUs candidatas para '{termo}'")
+
     return {
         "ok": bool(fontes),
         "termo": termo,
@@ -3092,6 +3214,7 @@ def _tool_noc_diagnosticar_cliente(args: dict[str, Any]) -> dict[str, Any]:
         "conclusao_cruzada": " | ".join(partes_conc) if partes_conc else "Nenhum registro localizado nas fontes consultadas.",
         "ixc": ixc_dict or None,
         "smartolt": smartolt_onu,
+        "smartolt_candidatos": smartolt_candidatos,
         "em_outage_pon": outage_pon,
         "historico_onu_24h": historico_24h,
         "ravicor_bras": ravicor_bras,

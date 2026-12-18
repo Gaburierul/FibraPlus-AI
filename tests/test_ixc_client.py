@@ -369,7 +369,7 @@ def test_busca_parcial_ambigua_nao_mistura_clientes():
 
     def falso_post(url, headers, data, timeout):
         payload = json.loads(data)
-        if url.endswith("/radusuarios") and payload["oper"] == "like":
+        if url.endswith("/radusuarios") and payload["oper"] == "L":
             return _resp([
                 {"id": "1", "login": "joao01", "id_cliente": "10", "id_contrato": "100"},
                 {"id": "2", "login": "joao02", "id_cliente": "20", "id_contrato": "200"},
@@ -404,3 +404,36 @@ def test_tabela_cliente_sem_permissao_e_consultada_uma_unica_vez():
     assert d1.avisos == [] and d2.avisos == []
     assert len(chamadas_cliente) == 1
     assert "situação do contrato não verificada" in d2.resumo
+
+
+def test_busca_parcial_serial_71bf_sem_coercao_onu_numero():
+    from clients.ixc import extrair_termo_busca
+
+    assert extrair_termo_busca("GPON SN final 71BF") == "71BF"
+    assert extrair_termo_busca("GPON SN 71BF") == "71BF"
+    assert extrair_termo_busca("SN: ZTEGD14E71BF") == "ZTEGD14E71BF"
+    assert extrair_termo_busca("Cliente: joao-silva -> Esta down : -80") == "joao-silva"
+    assert extrair_termo_busca("#1234") == "#1234"
+    assert extrair_termo_busca("maciel.net") == "maciel.net"
+
+    cliente = IXCClient(base_url="https://ixc.example.com.br", user_id="1", api_hash="h")
+    consultas = []
+
+    def falso_post(url, headers, data, timeout):
+        payload = json.loads(data)
+        consultas.append((url.rsplit("/", 1)[-1], payload["qtype"], payload["oper"], payload["query"]))
+        if url.endswith("/radpop_radio_cliente_fibra") and payload["qtype"].endswith(".mac") and payload["oper"] == "L":
+            return _resp([{"id": "50", "id_login": "99", "mac": "ZTEGD14E71BF", "nome": "cli.71bf", "sinal_rx": "-21"}])
+        if url.endswith("/radusuarios") and payload["qtype"].endswith(".id") and payload["query"] == "99":
+            return _resp([{"id": "99", "login": "cli.71bf", "online": "S", "ativo": "S"}])
+        return _resp([])
+
+    with patch("clients.ixc.requests.Session.post", side_effect=falso_post):
+        diag = cliente.diagnosticar("GPON SN final 71BF")
+
+    assert diag.encontrado is True
+    assert diag.status_operacional == "ONLINE_NORMAL"
+    assert diag.fibra_onus[0]["mac"] == "ZTEGD14E71BF"
+    # Nunca deve consultar onu_numero com valor alfanumérico (evita coerção '71BF' -> 71 no MySQL)
+    assert not any(qt.endswith(".onu_numero") for _, qt, _, _ in consultas)
+

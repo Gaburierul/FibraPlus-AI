@@ -613,3 +613,39 @@ def test_noc_diagnosticar_cliente_unificado_e_rotas_enriquecidas(monkeypatch):
     assert r_olt.json()["smartolt_olt"]["olt_name"] == "RRP - Central"
 
 
+def test_smartolt_busca_flexivel_sufixo_sn_e_fallback_odb():
+    fake_so = MagicMock()
+    fake_so.__enter__.return_value = fake_so
+    fake_so.telemetria.return_value = {"chamadas_ultima_hora": 1, "limite_local_hora": 950}
+
+    chamadas = []
+
+    def falso_listar(**kwargs):
+        chamadas.append(kwargs)
+        if kwargs.get("sn") == "71BF":
+            return {"page": 1, "page_size": 20, "total_items": 1, "total_pages": 1, "onus": [{"unique_external_id": "e1", "sn": "ZTEGD14E71BF", "olt_name": "RRP"}], "expired_olts": [], "meta": {}}
+        if kwargs.get("odb") == "CTO-42":
+            return {"page": 1, "page_size": 20, "total_items": 1, "total_pages": 1, "onus": [{"unique_external_id": "e2", "sn": "HWTC00001111", "odb_name": "CTO-42"}], "expired_olts": [], "meta": {}}
+        return {"page": 1, "page_size": 20, "total_items": 0, "total_pages": 1, "onus": [], "expired_olts": [], "meta": {}}
+
+    fake_so.listar_onus.side_effect = falso_listar
+
+    with patch("clients.smartolt.SmartOLTClient", return_value=fake_so):
+        ok1, raw1, _ = executar_ferramenta("smartolt_onu", {"modo": "buscar", "termo": "GPON SN final 71BF"})
+        d1 = json.loads(raw1)
+        assert ok1 is True
+        assert d1["campo_encontrado"] == "sn"
+        assert d1["termo_limpo"] == "71BF"
+        assert d1["onus"][0]["sn"] == "ZTEGD14E71BF"
+        # Apenas 1 chamada HTTP para '71BF' (já começou por sn!)
+        assert len(chamadas) == 1
+
+        chamadas.clear()
+        ok2, raw2, _ = executar_ferramenta("smartolt_onu", {"modo": "buscar", "termo": "CTO-42"})
+        d2 = json.loads(raw2)
+        assert ok2 is True
+        assert d2["campo_encontrado"] == "odb"
+        assert d2["onus"][0]["odb"] == "CTO-42"
+
+
+
