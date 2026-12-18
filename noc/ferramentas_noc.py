@@ -222,6 +222,7 @@ ROTULOS_FERRAMENTAS: dict[str, str] = {
     "ravicor_infra_servicos": "Consultando sensores, RBL, DNS e serviços no Ravicor",
     "smartolt_olts": "Consultando OLTs, quedas de PON e sinais no SmartOLT",
     "smartolt_onu": "Consultando ONU específica e histórico no SmartOLT",
+    "noc_diagnosticar_cliente": "Executando diagnóstico unificado do cliente (IXC + SmartOLT + BRAS)",
     "noc_saude_e_logs": "Verificando saúde do NOC e logs recentes do webhook",
 }
 
@@ -778,7 +779,11 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
                 },
                 "olt": {
                     "type": "string",
-                    "description": "Nome exato, trecho ou ID da OLT (aceita sem acento).",
+                    "description": "Nome exato, trecho, hostname Zabbix, IP ou ID da OLT (aceita sem acento).",
+                },
+                "ip": {
+                    "type": "string",
+                    "description": "IP opcional da OLT (usado para casar automaticamente com o nome no SmartOLT).",
                 },
                 "board": {
                     "type": "string",
@@ -892,6 +897,35 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
                     "description": "Máximo de itens em modo='buscar' (padrão 20, máx 50).",
                 },
             },
+        },
+    },
+    {
+        "type": "function",
+        "name": "noc_diagnosticar_cliente",
+        "description": (
+            "Diagnóstico UNIFICADO em 1 chamada para um cliente/login/IP/serial/MAC: cruza IXC Provedor "
+            "(Radius, radpop fibra, contrato/bloqueio e O.S. abertas) + SmartOLT (ONU por SN/login via banco "
+            "paginado, sinal 1310/1490, CTO/ODB, status, se a PON está em queda ativa e histórico 24h) + "
+            "opcionalmente Ravicor BRAS (ping/jitter/perda de pacote da sessão PPPoE). Preferir esta ferramenta "
+            "sempre que o analista pedir para verificar um cliente específico."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "termo": {
+                    "type": "string",
+                    "description": "Login PPPoE, IP, MAC, serial (SN) da ONU, '#id_cliente' ou texto de alerta.",
+                },
+                "incluir_historico_onu": {
+                    "type": "boolean",
+                    "description": "Quando true (padrão), inclui disponibilidade e quedas das últimas 24h no SmartOLT (lido do banco).",
+                },
+                "incluir_bras": {
+                    "type": "boolean",
+                    "description": "Quando true, consulta também ping/jitter/perda e sessão PPPoE no Ravicor BRAS (padrão false).",
+                },
+            },
+            "required": ["termo"],
         },
     },
     {
@@ -2414,24 +2448,107 @@ def _tool_ravicor_infra_servicos(args: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def _resolver_olt_smartolt(cli: Any, alvo: str) -> dict[str, Any] | None:
+def _buscar_ips_host_zabbix_cache(alvo: str = "", hostid: str | None = None) -> list[str]:
+    """Lê IPs do catálogo em memória do Zabbix sem fazer requisição HTTP."""
+    with _CACHE_HOSTS_LOCK:
+        catalogo = list(_CACHE_HOSTS_DATA)
+    if not catalogo:
+        return []
+    if hostid:
+        hid = str(hostid).strip()
+        for h in catalogo:
+            if str(h.get("hostid") or "") == hid:
+                return list(h.get("ips") or [])
+    t = (alvo or "").strip()
+    if not t:
+        return []
+    t_low = t.lower()
+    for h in catalogo:
+        if str(h.get("host") or "").lower() == t_low or str(h.get("name") or "").lower() == t_low:
+            return list(h.get("ips") or [])
+    t_norm = normalizar(t)
+    parciais = [
+        h for h in catalogo
+        if t_norm and (t_norm == normalizar(str(h.get("name") or "")) or t_norm == normalizar(str(h.get("host") or "")))
+    ]
+    if len(parciais) == 1:
+        return list(parciais[0].get("ips") or [])
+    return []
+
+
+def _resolver_olt_smartolt(cli: Any, alvo: str, ip: str = "") -> dict[str, Any] | None:
+    from noc.correlator import decompor_hostname
+    from noc.enrich import encontrar_olt_smartolt
+
     termo = (alvo or "").strip()
-    if not termo:
+    ip_limpo = (ip or "").strip()
+    if not termo and not ip_limpo:
         return None
     olts = cli.listar_olts()
-    if termo.isdigit():
-        for o in olts:
-            if str(o.get("id")) == termo:
-                return o
-    t_norm = normalizar(termo)
-    for o in olts:
-        if normalizar(str(o.get("name") or "")) == t_norm:
-            return o
-    parciais = [o for o in olts if t_norm and t_norm in normalizar(str(o.get("name") or ""))]
-    if parciais:
-        parciais.sort(key=lambda o: len(str(o.get("name") or "")))
-        return parciais[0]
-    return None
+    ips_cache = _buscar_ips_host_zabbix_cache(termo) if termo and not ip_limpo else []
+    site = ""
+    if termo and "-" in termo:
+        site, _, _ = decompor_hostname(termo)
+    return encontrar_olt_smartolt(olts, ip=ip_limpo or None, ips=ips_cache, nome=termo or None, site=site or None)
+
+
+def obter_resumo_smartolt_para_host(
+    host: str,
+    *,
+    hostid: str | None = None,
+    ip: str | None = None,
+) -> dict[str, Any] | None:
+    """Retorna saúde/outages do SmartOLT para uma OLT do Zabbix (casando por IP; 0 chamadas pesadas)."""
+    from clients.smartolt import SmartOLTClient, smartolt_configurado
+    from noc.correlator import decompor_hostname
+    from noc.enrich import encontrar_olt_smartolt
+
+    if not smartolt_configurado():
+        return None
+    ips_cache = _buscar_ips_host_zabbix_cache(host, hostid=hostid)
+    if not ips_cache and not ip:
+        try:
+            from clients.zabbix import ZabbixClient
+            with ZabbixClient() as zbx:
+                _obter_catalogo_hosts_zabbix(zbx)
+            ips_cache = _buscar_ips_host_zabbix_cache(host, hostid=hostid)
+        except Exception:  # noqa: BLE001
+            ips_cache = []
+    site = decompor_hostname(host)[0] if host and "-" in host else ""
+
+    with SmartOLTClient() as so:
+        olts = so.listar_olts()
+        olt_obj = encontrar_olt_smartolt(olts, ip=ip, ips=ips_cache, nome=host, site=site)
+        if not olt_obj or olt_obj.get("id") is None:
+            return None
+        oid = str(olt_obj["id"])
+        up_info: dict[str, Any] = {}
+        try:
+            for u in (so.obter_olts_uptime_e_temperatura().get("olts") or []):
+                if str(u.get("olt_id") or "") == oid:
+                    up_info = u
+                    break
+        except Exception:  # noqa: BLE001
+            up_info = {}
+        outages_olt: list[dict[str, Any]] = []
+        try:
+            out_raw = so.obter_outages_pon()
+            ach = _achatar_outages_smartolt(out_raw, limite=30)
+            outages_olt = [p for p in ach.get("pons") or [] if str(p.get("olt_id") or "") == oid]
+        except Exception:  # noqa: BLE001
+            outages_olt = []
+        return {
+            "olt_id": oid,
+            "olt_name": olt_obj.get("name"),
+            "hardware": olt_obj.get("olt_hardware_version"),
+            "subscription_expired": bool(olt_obj.get("subscription_expired")),
+            "uptime": up_info.get("uptime"),
+            "env_temp": up_info.get("env_temp"),
+            "voltage": up_info.get("voltage"),
+            "power_state": up_info.get("power_state"),
+            "outages_ativas": len(outages_olt),
+            "pons_outage": outages_olt[:10],
+        }
 
 
 def _achatar_outages_smartolt(dados: dict[str, Any], filtro_olt_norm: str = "", limite: int = 40) -> dict[str, Any]:
@@ -2517,13 +2634,14 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "modo": "cota", "cota": obter_telemetria_smartolt()}
 
     olt_alvo = str(args.get("olt") or "").strip()
+    ip_alvo = str(args.get("ip") or "").strip()
     limite = max(1, min(int(args.get("limite", 25)), 60))
     pagina = max(1, int(args.get("pagina", 1)))
 
     with SmartOLTClient() as so:
         olt_obj: dict[str, Any] | None = None
-        if olt_alvo:
-            olt_obj = _resolver_olt_smartolt(so, olt_alvo)
+        if olt_alvo or ip_alvo:
+            olt_obj = _resolver_olt_smartolt(so, olt_alvo, ip=ip_alvo)
             if olt_obj is None and modo in {"olt", "sinal_baixo", "offline"}:
                 if olt_alvo.isdigit():
                     olt_obj = {"id": olt_alvo, "name": olt_alvo}
@@ -2848,12 +2966,138 @@ def _tool_smartolt_onu(args: dict[str, Any]) -> dict[str, Any]:
                 "meta": sig.get("meta"),
             },
         }
-        if bool(args.get("incluir_completo", False)):
+        if modo == "tempo_real" and bool(args.get("incluir_completo", False)):
             full = so.obter_onu_status_completo_ao_vivo(eid_resolvido)
             saida["status_completo_cli"] = full.get("full_status_info")
             saida["meta_completo"] = full.get("meta")
         saida["cota"] = so.telemetria()
         return saida
+
+
+def _tool_noc_diagnosticar_cliente(args: dict[str, Any]) -> dict[str, Any]:
+    """Cruza IXC + SmartOLT (ONU + outage PON + histórico 24h) + opcionalmente Ravicor BRAS em 1 chamada."""
+    import os
+
+    from clients.ixc import IXCClient
+    from clients.smartolt import SmartOLTClient, smartolt_configurado
+    from noc.enrich import _extrair_sn_diagnostico_ixc
+
+    termo = str(args.get("termo") or "").strip()
+    if not termo:
+        return {"ok": False, "erro": "Informe o parâmetro 'termo' (login, IP, MAC, serial ou '#id_cliente')."}
+    incluir_hist = bool(args.get("incluir_historico_onu", True))
+    incluir_bras = bool(args.get("incluir_bras", False))
+
+    fontes: list[str] = []
+    avisos: list[str] = []
+    ixc_dict: dict[str, Any] = {}
+    sn_candidato = ""
+    login_candidato = ""
+
+    try:
+        with IXCClient() as ixc:
+            diag = ixc.diagnosticar(termo)
+        ixc_dict = diag.to_dict()
+        fontes.append("ixc")
+        sn_candidato = _extrair_sn_diagnostico_ixc(diag)
+        if diag.logins and isinstance(diag.logins[0], dict):
+            login_candidato = str(diag.logins[0].get("login") or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        avisos.append(f"IXC indisponível ({type(exc).__name__}): {str(exc)[:140]}")
+
+    if not sn_candidato and _parece_serial_onu(termo):
+        sn_candidato = termo
+
+    smartolt_onu: dict[str, Any] | None = None
+    outage_pon: dict[str, Any] | None = None
+    historico_24h: dict[str, Any] | None = None
+    cota_so: dict[str, Any] | None = None
+
+    if smartolt_configurado():
+        try:
+            with SmartOLTClient() as so:
+                achados: list[dict[str, Any]] = []
+                if sn_candidato:
+                    achados = so.listar_onus(page=1, page_size=2, sn=sn_candidato).get("onus") or []
+                if not achados and (login_candidato or termo):
+                    alvo_nome = login_candidato or termo
+                    cand = so.listar_onus(page=1, page_size=2, name=alvo_nome).get("onus") or []
+                    if len(cand) == 1:
+                        achados = cand
+                fontes.append("smartolt")
+                if achados:
+                    onu_bruta = achados[0]
+                    smartolt_onu = _resumir_onu_smartolt(onu_bruta)
+                    oid = str(onu_bruta.get("olt_id") or "")
+                    pon_str = f"{onu_bruta.get('board', '?')}/{onu_bruta.get('port', '?')}"
+                    try:
+                        out_raw = so.obter_outages_pon()
+                        ach_out = _achatar_outages_smartolt(out_raw, limite=40)
+                        for p in ach_out.get("pons") or []:
+                            if str(p.get("olt_id") or "") == oid and p.get("pon") == pon_str:
+                                outage_pon = p
+                                break
+                    except Exception:  # noqa: BLE001
+                        pass
+                    eid = str(onu_bruta.get("unique_external_id") or "").strip()
+                    if incluir_hist and eid:
+                        try:
+                            h = so.obter_historico_status_onu(eid)
+                            historico_24h = {
+                                "from": h.get("from"),
+                                "to": h.get("to"),
+                                "summary": h.get("summary"),
+                                "transicoes_recentes": (h.get("periods") or [])[-12:],
+                            }
+                        except Exception as exc:  # noqa: BLE001
+                            avisos.append(f"Histórico SmartOLT indisponível ({type(exc).__name__}).")
+                cota_so = so.telemetria()
+        except Exception as exc:  # noqa: BLE001
+            avisos.append(f"SmartOLT indisponível ({type(exc).__name__}): {str(exc)[:140]}")
+
+    ravicor_bras: dict[str, Any] | None = None
+    if incluir_bras and login_candidato and os.getenv("RAVICOR_URL") and os.getenv("RAVICOR_TOKEN"):
+        try:
+            r_bras = _tool_ravicor_concentradoras({"modo": "usuario", "username": login_candidato})
+            if r_bras.get("ok"):
+                ravicor_bras = r_bras
+                fontes.append("ravicor")
+        except Exception as exc:  # noqa: BLE001
+            avisos.append(f"Ravicor BRAS indisponível ({type(exc).__name__}).")
+
+    # Monta conclusão cruzada objetiva
+    partes_conc: list[str] = []
+    if ixc_dict.get("resumo"):
+        partes_conc.append(f"IXC: {ixc_dict['resumo']}")
+    if smartolt_onu:
+        cto_txt = f" · CTO {smartolt_onu['odb']}" if smartolt_onu.get("odb") else ""
+        partes_conc.append(
+            f"SmartOLT: {smartolt_onu.get('status') or '?'} em {smartolt_onu.get('olt') or '?'} "
+            f"PON {smartolt_onu.get('pon')}/{smartolt_onu.get('onu')}{cto_txt} "
+            f"(RX 1310: {smartolt_onu.get('signal_1310') or '-'})"
+        )
+    if outage_pon:
+        partes_conc.append(
+            f"PON EM QUEDA ATIVA ({outage_pon.get('causa')}, "
+            f"{outage_pon.get('los', 0)} LOS / {outage_pon.get('power_fail', 0)} PWR)"
+        )
+    if historico_24h and isinstance(historico_24h.get("summary"), dict):
+        s = historico_24h["summary"]
+        partes_conc.append(f"24h: {s.get('online_percent', '?')}% online ({s.get('interruptions', 0)} interrupções)")
+
+    return {
+        "ok": bool(fontes),
+        "termo": termo,
+        "fontes_consultadas": fontes,
+        "conclusao_cruzada": " | ".join(partes_conc) if partes_conc else "Nenhum registro localizado nas fontes consultadas.",
+        "ixc": ixc_dict or None,
+        "smartolt": smartolt_onu,
+        "em_outage_pon": outage_pon,
+        "historico_onu_24h": historico_24h,
+        "ravicor_bras": ravicor_bras,
+        "cota_smartolt": cota_so,
+        "avisos": avisos,
+    }
 
 
 def _ler_ultimas_linhas(caminho: Path, max_bytes: int = 131_072) -> list[str]:
@@ -2983,6 +3227,7 @@ _HANDLERS = {
     "ravicor_infra_servicos": _tool_ravicor_infra_servicos,
     "smartolt_olts": _tool_smartolt_olts,
     "smartolt_onu": _tool_smartolt_onu,
+    "noc_diagnosticar_cliente": _tool_noc_diagnosticar_cliente,
     "noc_saude_e_logs": _tool_noc_saude_e_logs,
 }
 
@@ -3130,6 +3375,12 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
         if m == "mac":
             return f"{len(dados.get('matches') or [])} correspondência(s) para MAC {dados.get('mac_address', '?')}"
         return f"Detalhes da ONU {dados.get('external_id', '?')}"
+    if nome == "noc_diagnosticar_cliente":
+        fontes = "+".join(dados.get("fontes_consultadas") or []) or "nenhuma"
+        st_ixc = (dados.get("ixc") or {}).get("status_operacional") or "?"
+        st_so = (dados.get("smartolt") or {}).get("status")
+        extra_so = f" / SO:{st_so}" if st_so else ""
+        return f"[{fontes}] {st_ixc}{extra_so} — {dados.get('termo', '?')}"
     if nome == "noc_saude_e_logs":
         return f"{len(dados.get('envios_recentes') or [])} lotes recentes do webhook"
     return "Consulta concluída"

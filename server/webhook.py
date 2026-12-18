@@ -49,7 +49,7 @@ from clients.mensageiro import enviar_mensagem  # noqa: E402
 from noc.analyzer import ResultadoAnalise, analisar, mensagem_fallback  # noqa: E402  (precisa do .env carregado)
 from noc.correlator import correlacionar  # noqa: E402
 from noc.debounce import AgrupadorAlertas  # noqa: E402
-from noc.enrich import enriquecer_lote_com_ixc  # noqa: E402
+from noc.enrich import enriquecer_lote_com_ixc, enriquecer_lote_com_smartolt  # noqa: E402
 from noc.parser import Alerta  # noqa: E402
 from noc.ravi_event import (chave_evento_ravi, payload_para_alerta_ravi,  # noqa: E402
                             PayloadRaviIgnorado, PayloadRaviInvalido)
@@ -139,6 +139,8 @@ SILENCIO_S = _float_env("DEBOUNCE_SILENCIO_S", 45, 1, 3600)
 ESPERA_MAX_S = _float_env("DEBOUNCE_MAX_S", 180, 1, 3600)
 IXC_ENRIQUECER_WEBHOOK = _bool_env("IXC_ENRIQUECER_WEBHOOK", True)
 IXC_WEBHOOK_LIMITE = _int_env("IXC_WEBHOOK_LIMITE", 5, 1, 20)
+SMARTOLT_ENRIQUECER_WEBHOOK = _bool_env("SMARTOLT_ENRIQUECER_WEBHOOK", True)
+SMARTOLT_WEBHOOK_LIMITE = _int_env("SMARTOLT_WEBHOOK_LIMITE", 3, 1, 10)
 _sev = os.getenv("NOC_SEVERIDADE_MINIMA", "").strip()
 if _sev and (not _sev.isdigit() or not 0 <= int(_sev) <= 5):
     raise RuntimeError("NOC_SEVERIDADE_MINIMA deve ser um inteiro de 0 a 5.")
@@ -216,6 +218,16 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
                 registro["resumo_ixc"] = correlacao.resumo_ixc
         except Exception as exc:  # noqa: BLE001
             log.warning("Enriquecimento IXC ignorado por erro (%s)", type(exc).__name__)
+
+    if correlacao is not None and SMARTOLT_ENRIQUECER_WEBHOOK:
+        try:
+            logs_so = enriquecer_lote_com_smartolt(correlacao, limite_onus=SMARTOLT_WEBHOOK_LIMITE)
+            for msg_so in logs_so:
+                log.info("Enriquecimento SmartOLT: %s", msg_so)
+            if correlacao.resumo_smartolt:
+                registro["resumo_smartolt"] = correlacao.resumo_smartolt
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Enriquecimento SmartOLT ignorado por erro (%s)", type(exc).__name__)
 
     usar_ia_no_lote = USAR_IA and ((MODO_TESTE and IA_NO_TESTE) or (not MODO_TESTE and IA_AUTO_ENVIO))
     if correlacao is not None:

@@ -16,7 +16,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from noc.parser import PROBLEMA, RESOLVIDO, Alerta, normalizar
 
@@ -256,6 +256,8 @@ class Correlacao:
     observacoes: list[str]
     alertas_clientes: list[Alerta] = field(default_factory=list)
     resumo_ixc: str = ""
+    resumo_smartolt: str = ""
+    diagnosticos_ixc: list[Any] = field(default_factory=list, repr=False)
 
     @property
     def ocorrencias(self) -> list[Ocorrencia]:

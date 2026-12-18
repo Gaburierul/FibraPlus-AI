@@ -409,3 +409,207 @@ def test_smartolt_orcamento_olt_pesado_10min_por_olt():
         assert uso["10"] == _OLT_HEAVY_MAX_PER_10MIN
         assert uso["20"] == 1
 
+
+def test_enriquecer_telegram_ixc_com_smartolt_por_ip_e_sem_pii():
+    from datetime import datetime
+
+    from clients.ixc import DiagnosticoIXC
+    from noc.analyzer import LIMITE_MENSAGEM, _mensagem_deterministica, _montar_entrada
+    from noc.correlator import correlacionar
+    from noc.enrich import enriquecer_lote_com_ixc, enriquecer_lote_com_smartolt, limpar_cache_ixc
+    from noc.parser import PROBLEMA, Alerta
+
+    limpar_cache_ixc()
+    t0 = datetime(2026, 12, 18, 10, 0, 0)
+    alertas = [
+        Alerta(
+            status=PROBLEMA,
+            equipamento="RRP-ESCRITORIO-ZTE-OLT01",
+            problema="Interface gpon-olt_1/3: Link down",
+            ip="192.0.2.10",
+            nivel="High",
+            severidade=4,
+            inicio=t0,
+            origem="ZABBIX",
+        ),
+        Alerta(
+            status=PROBLEMA,
+            equipamento="RRP-ESCRITORIO-ZTE-OLT01",
+            problema="Cliente: cliente_rrp01 -> Esta down : -80",
+            nivel="Average",
+            severidade=3,
+            inicio=t0,
+            origem="ZABBIX",
+        ),
+        Alerta(
+            status=PROBLEMA,
+            equipamento="RRP-ESCRITORIO-ZTE-OLT01",
+            problema="Cliente: cliente_bloq -> Esta down : -80",
+            nivel="Average",
+            severidade=3,
+            inicio=t0,
+            origem="ZABBIX",
+        ),
+    ]
+    correlacao = correlacionar(alertas)
+
+    ixc_mock = MagicMock()
+    ixc_mock.diagnosticar.side_effect = [
+        DiagnosticoIXC(
+            termo_buscado="cliente_rrp01",
+            encontrado=True,
+            status_operacional="FALHA_TECNICA_OFFLINE",
+            fibra_onus=[{"mac": "ZTEG12345678", "causa_ultima_queda": "LOS"}],
+        ),
+        DiagnosticoIXC(
+            termo_buscado="cliente_bloq",
+            encontrado=True,
+            status_operacional="BLOQUEIO_ADMINISTRATIVO",
+            fibra_onus=[{"mac": "ZTEG99999999"}],
+        ),
+    ]
+    enriquecer_lote_com_ixc(correlacao, ixc_client=ixc_mock, limite=5)
+    assert len(correlacao.diagnosticos_ixc) == 2
+
+    so_mock = MagicMock()
+    # Nome amigável no SmartOLT diferente do hostname Zabbix — casa pelo IP!
+    so_mock.listar_olts.return_value = [{"id": "8", "name": "RRP - Central", "ip": "192.0.2.10"}]
+    so_mock.listar_onus.return_value = {
+        "onus": [{
+            "unique_external_id": "ext-8",
+            "sn": "ZTEG12345678",
+            "name": "Nome Secreto Assinante",
+            "olt_id": "8",
+            "olt_name": "RRP - Central",
+            "board": "1",
+            "port": "3",
+            "onu": "12",
+            "odb_name": "CTO-12",
+            "status": "LOS",
+            "signal_1310": "-29.4 dBm",
+        }]
+    }
+    so_mock.obter_outages_pon.return_value = {
+        "sections": [{
+            "key": "partial_los",
+            "groups": [{
+                "pons": [{
+                    "olt_id": "8",
+                    "olt_name": "RRP - Central",
+                    "board": "1",
+                    "port": "3",
+                    "total_onus": "14",
+                    "los_count": "10",
+                    "power_count": "0",
+                    "offline_count": "0",
+                    "odb_names": "CTO-12, CTO-13",
+                }]
+            }],
+        }]
+    }
+    so_mock.obter_olts_uptime_e_temperatura.return_value = {
+        "olts": [{"olt_id": "8", "olt_name": "RRP - Central", "uptime": "50d", "env_temp": "31°C", "voltage": 48.2, "power_state": "on_battery"}]
+    }
+
+    enriquecer_lote_com_smartolt(correlacao, smartolt_client=so_mock, limite_onus=3)
+    # Apenas o cliente com falha técnica (não o bloqueado!) foi consultado no SmartOLT
+    so_mock.listar_onus.assert_called_once_with(page=1, page_size=1, sn="ZTEG12345678")
+    assert "CTO-12" in correlacao.resumo_smartolt
+    assert "-29.4 dBm" in correlacao.resumo_smartolt
+    assert "LOS parcial" in correlacao.resumo_smartolt
+    assert "em bateria" in correlacao.resumo_smartolt
+    # Nenhum dado pessoal do assinante no resumo nem no prompt da IA
+    assert "Nome Secreto" not in correlacao.resumo_smartolt
+    entrada_ia, _, _ = _montar_entrada(correlacao)
+    assert "cliente_rrp01" not in entrada_ia
+    assert "Nome Secreto" not in entrada_ia
+
+    msg = _mensagem_deterministica(correlacao)
+    assert len(msg) <= LIMITE_MENSAGEM
+    assert "🔎 Diagnóstico IXC" in msg
+    assert "📡 SmartOLT" in msg
+
+
+def test_noc_diagnosticar_cliente_unificado_e_rotas_enriquecidas(monkeypatch):
+    from clients.ixc import DiagnosticoIXC
+    import server.painel as painel
+
+    monkeypatch.setenv("SMARTOLT_SUBDOMAIN", "fibra-lab")
+    monkeypatch.setenv("SMARTOLT_API_KEY", "tok_test")
+
+    fake_ixc = MagicMock()
+    fake_ixc.__enter__.return_value = fake_ixc
+    fake_ixc.diagnosticar.return_value = DiagnosticoIXC(
+        termo_buscado="cli.teste",
+        encontrado=True,
+        status_operacional="FALHA_TECNICA_OFFLINE",
+        resumo="Offline no Radius",
+        logins=[{"login": "cli.teste", "online": "N"}],
+        fibra_onus=[{"mac": "ZTEG55556666", "sinal_rx": "-28"}],
+    )
+    fake_so = MagicMock()
+    fake_so.__enter__.return_value = fake_so
+    fake_so.listar_onus.return_value = {
+        "onus": [{
+            "unique_external_id": "ext-55",
+            "sn": "ZTEG55556666",
+            "olt_id": "8",
+            "olt_name": "RRP - Central",
+            "board": "1",
+            "port": "2",
+            "onu": "4",
+            "odb_name": "CTO-05",
+            "status": "LOS",
+            "signal_1310": "-28.8 dBm",
+        }]
+    }
+    fake_so.obter_outages_pon.return_value = {"sections": []}
+    fake_so.obter_historico_status_onu.return_value = {
+        "from": "2026-12-17",
+        "to": "2026-12-18",
+        "summary": {"online_percent": 92.0, "interruptions": 2},
+        "periods": [],
+    }
+    fake_so.telemetria.return_value = {"chamadas_ultima_hora": 3, "limite_local_hora": 950}
+
+    with (
+        patch("clients.ixc.IXCClient", return_value=fake_ixc),
+        patch("clients.smartolt.SmartOLTClient", return_value=fake_so),
+    ):
+        ok, raw, resumo = executar_ferramenta("noc_diagnosticar_cliente", {"termo": "cli.teste"})
+        assert ok is True
+        dados = json.loads(raw)
+        assert dados["fontes_consultadas"] == ["ixc", "smartolt"]
+        assert dados["smartolt"]["odb"] == "CTO-05"
+        assert dados["historico_onu_24h"]["summary"]["online_percent"] == 92.0
+        assert "CTO-05" in dados["conclusao_cruzada"]
+        assert "SO:LOS" in resumo
+
+    # Rota /api/rapido/ixc enriquecida com smartolt_onu + /api/rapido/olt-pon com smartolt_olt
+    def falso_exec(nome, args):
+        if nome == "ixc_diagnosticar_cliente":
+            return True, json.dumps({"ok": True, "logins": [{"login": "cli.teste"}], "fibra_onus": [{"mac": "ZTEG55556666"}]}), "ok"
+        if nome == "ixc_historico_radius":
+            return True, json.dumps({"sessoes": []}), "ok"
+        if nome == "smartolt_onu":
+            return True, json.dumps({"onus": [{"sn": "ZTEG55556666", "olt_id": "8", "pon": "1/2", "odb": "CTO-05"}]}), "ok"
+        if nome == "smartolt_olts":
+            return True, json.dumps({"pons": [{"olt_id": "8", "pon": "1/2", "causa": "los"}]}), "ok"
+        if nome == "zabbix_resumo_olt_pon":
+            return True, json.dumps({"ok": True, "host": "RRP-ESCRITORIO-ZTE-OLT01", "hostid": "101", "totais": {}}), "ok"
+        return False, json.dumps({"ok": False}), "err"
+
+    monkeypatch.setattr(painel, "executar_ferramenta", falso_exec)
+    monkeypatch.setattr(painel, "obter_resumo_smartolt_para_host", lambda host, hostid=None: {"olt_name": "RRP - Central", "power_state": "normal", "outages_ativas": 1})
+    client = TestClient(painel.app)
+
+    r_ixc = client.get("/api/rapido/ixc?termo=cli.teste")
+    assert r_ixc.status_code == 200
+    assert r_ixc.json()["smartolt_onu"]["odb"] == "CTO-05"
+    assert r_ixc.json()["smartolt_outage_pon"]["causa"] == "los"
+
+    r_olt = client.get("/api/rapido/olt-pon?host=RRP-ESCRITORIO-ZTE-OLT01")
+    assert r_olt.status_code == 200
+    assert r_olt.json()["smartolt_olt"]["olt_name"] == "RRP - Central"
+
+

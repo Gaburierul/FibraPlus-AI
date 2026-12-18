@@ -41,7 +41,7 @@ from noc.agente_investigacao import (  # noqa: E402
 from noc.chat_store import ChatStore  # noqa: E402
 from noc.consulta import FUSO  # noqa: E402
 from noc.custos import calcular_custo_tokens, resumo_consumo  # noqa: E402
-from noc.ferramentas_noc import executar_ferramenta  # noqa: E402
+from noc.ferramentas_noc import executar_ferramenta, obter_resumo_smartolt_para_host  # noqa: E402
 from noc.relatorios import (  # noqa: E402
     PASTA_RELATORIOS_PADRAO,
     excluir_relatorio,
@@ -326,6 +326,49 @@ async def rapido_ixc(termo: str = Query(..., min_length=1, max_length=120)) -> J
                 if ok_rad:
                     sessoes = json.loads(raw_rad).get("sessoes") or []
         diag["sessoes_radius"] = sessoes
+        # Enriquece automaticamente com SmartOLT (1 chamada paginada no banco, sem tocar OLT ao vivo)
+        smartolt_onu: dict[str, Any] | None = None
+        smartolt_outage: dict[str, Any] | None = None
+        if ok and smartolt_configurado():
+            try:
+                fibra = diag.get("fibra_onus") or []
+                sn_so = ""
+                for f_item in fibra:
+                    if isinstance(f_item, dict):
+                        cand_sn = str(f_item.get("serial") or f_item.get("mac") or "").strip()
+                        if len(cand_sn) >= 8:
+                            sn_so = cand_sn
+                            break
+                logins = diag.get("logins") or []
+                login_so = str(logins[0].get("login") or "").strip() if logins and isinstance(logins[0], dict) else ""
+                args_so: dict[str, Any] = {"modo": "buscar", "limite": 2}
+                if sn_so:
+                    args_so["sn"] = sn_so
+                elif login_so:
+                    args_so["nome"] = login_so
+                else:
+                    args_so["termo"] = termo
+                ok_so, raw_so, _ = executar_ferramenta("smartolt_onu", args_so)
+                if ok_so:
+                    onus_so = json.loads(raw_so).get("onus") or []
+                    if sn_so and onus_so:
+                        smartolt_onu = onus_so[0]
+                    elif not sn_so and len(onus_so) == 1:
+                        smartolt_onu = onus_so[0]
+                if smartolt_onu and smartolt_onu.get("olt_id") is not None:
+                    ok_out, raw_out, _ = executar_ferramenta("smartolt_olts", {"modo": "outages", "limite": 40})
+                    if ok_out:
+                        for p in json.loads(raw_out).get("pons") or []:
+                            if (
+                                str(p.get("olt_id") or "") == str(smartolt_onu.get("olt_id") or "")
+                                and p.get("pon") == smartolt_onu.get("pon")
+                            ):
+                                smartolt_outage = p
+                                break
+            except Exception:  # noqa: BLE001
+                pass
+        diag["smartolt_onu"] = smartolt_onu
+        diag["smartolt_outage_pon"] = smartolt_outage
         return JSONResponse(diag, status_code=200 if ok else 502)
 
     return await asyncio.to_thread(_consultar)
@@ -333,11 +376,23 @@ async def rapido_ixc(termo: str = Query(..., min_length=1, max_length=120)) -> J
 
 @app.get("/api/rapido/olt-pon")
 async def rapido_olt_pon(host: str = Query(..., min_length=2, max_length=120)) -> JSONResponse:
-    return await asyncio.to_thread(
-        _executar_rapido_json,
-        "zabbix_resumo_olt_pon",
-        {"host_olt": host},
-    )
+    def _consultar_olt() -> JSONResponse:
+        ok, raw_json, _ = executar_ferramenta("zabbix_resumo_olt_pon", {"host_olt": host})
+        try:
+            dados = json.loads(raw_json)
+        except ValueError:
+            dados = {"ok": False, "erro": raw_json}
+        if ok and smartolt_configurado():
+            try:
+                dados["smartolt_olt"] = obter_resumo_smartolt_para_host(
+                    str(dados.get("host") or host),
+                    hostid=str(dados.get("hostid") or "") or None,
+                )
+            except Exception:  # noqa: BLE001
+                dados["smartolt_olt"] = None
+        return JSONResponse(dados, status_code=200 if ok else 502)
+
+    return await asyncio.to_thread(_consultar_olt)
 
 
 @app.get("/api/rapido/hosts")

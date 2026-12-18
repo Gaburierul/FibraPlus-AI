@@ -1058,7 +1058,7 @@
       const resp = await fetch(`/api/rapido/ixc?termo=${encodeURIComponent(termo)}`);
       const d = await resp.json();
       if (d.ok === false) throw new Error(d.erro || "Falha ao consultar IXC");
-      state.quickPromptContext = `Faça uma investigação completa para o cliente/termo '${termo}' cruzando o IXC (Radius, radacct, fibra, contrato e O.S.) com o Zabbix.`;
+      state.quickPromptContext = `Faça uma investigação completa para o cliente/termo '${termo}' cruzando IXC (Radius, radacct, fibra, contrato e O.S.), SmartOLT (ONU, sinal, CTO e histórico), Ravicor BRAS e Zabbix.`;
 
       const stMap = {
         ONLINE_NORMAL: "badge-ok",
@@ -1104,6 +1104,38 @@
         )
         .join("");
 
+      const soOnu = d.smartolt_onu || null;
+      const soOut = d.smartolt_outage_pon || null;
+      let smartoltHtml = "";
+      if (soOnu) {
+        const stLow = String(soOnu.status || "").toLowerCase();
+        const stClsSo = stLow === "online" ? "badge-ok" : stLow === "los" ? "badge-danger" : "badge-warn";
+        const outBadge = soOut
+          ? `<div class="error-banner" style="margin:6px 0;padding:6px 10px;font-size:12px;">⚠ PON ${esc(soOut.pon)} em queda ativa no SmartOLT (${esc(String(soOut.causa || "").replace(/_/g, " ").toUpperCase())} — ${esc(soOut.los ?? 0)} LOS / ${esc(soOut.power_fail ?? 0)} PWR / ${esc(soOut.offline ?? 0)} OFF).</div>`
+          : "";
+        const acoesSo = soOnu.external_id
+          ? `<button class="btn-secondary btn-sm" data-ixc-so-act="historico" data-ixc-so-eid="${esc(soOnu.external_id)}" type="button" style="padding:3px 7px;font-size:11px;">Hist. 24h</button>
+             <button class="btn-secondary btn-sm" data-ixc-so-act="tempo_real" data-ixc-so-eid="${esc(soOnu.external_id)}" type="button" style="padding:3px 7px;font-size:11px;">Ao vivo</button>`
+          : "-";
+        smartoltHtml = `
+          <h4 style="margin:10px 0 6px;font-size:13px;">SmartOLT (óptico / CTO)</h4>
+          ${outBadge}
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>OLT</th><th>PON/ONU</th><th>Serial</th><th>CTO / ODB</th><th>Status</th><th>Sinal 1310 / 1490</th><th>Última mudança</th><th>Ações</th></tr></thead>
+            <tbody><tr>
+              <td class="mono">${esc(soOnu.olt || soOnu.olt_id || "-")}</td>
+              <td class="mono">${esc(soOnu.pon || "-")}/${esc(soOnu.onu ?? "-")}</td>
+              <td class="mono">${esc(soOnu.sn || "-")}</td>
+              <td class="mono">${esc(soOnu.odb || "-")}${soOnu.odb_port ? ` :${esc(soOnu.odb_port)}` : ""}</td>
+              <td><span class="badge ${stClsSo}">${esc(soOnu.status || "-")}</span></td>
+              <td class="mono">${esc(soOnu.signal_1310 || "-")} / ${esc(soOnu.signal_1490 || "-")}</td>
+              <td class="mono">${esc(soOnu.ultima_mudanca || "-")}</td>
+              <td>${acoesSo}</td>
+            </tr></tbody>
+          </table></div>
+          <div id="q-ixc-so-detalhe"></div>`;
+      }
+
       el.quickPanelBody.innerHTML = `
         <div style="margin-bottom:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <span class="badge ${cls}">${esc(d.status_operacional)}</span>
@@ -1111,7 +1143,15 @@
         </div>
         ${loginsHtml ? `<div class="table-wrap"><table class="noc-table"><thead><tr><th>Login</th><th>Radius</th><th>IP</th><th>MAC</th><th>Última queda</th></tr></thead><tbody>${loginsHtml}</tbody></table></div>` : ""}
         ${fibraHtml ? `<div class="table-wrap"><table class="noc-table"><thead><tr><th>ONU / Serial</th><th>PON</th><th>RX</th><th>TX</th><th>Causa última queda</th></tr></thead><tbody>${fibraHtml}</tbody></table></div>` : ""}
+        ${smartoltHtml}
         ${radHtml ? `<div class="table-wrap"><table class="noc-table"><thead><tr><th>Usuário (radacct)</th><th>IP</th><th>Início</th><th>Fim</th><th>Motivo desconexão</th></tr></thead><tbody>${radHtml}</tbody></table></div>` : ""}`;
+
+      if (soOnu) {
+        const detEl = document.getElementById("q-ixc-so-detalhe");
+        el.quickPanelBody.querySelectorAll("[data-ixc-so-act]").forEach((btn) => {
+          btn.onclick = () => carregarDetalheOnuSmartOlt(btn.dataset.ixcSoAct, btn.dataset.ixcSoEid, detEl);
+        });
+      }
     } catch (err) {
       el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
     }
@@ -1141,7 +1181,7 @@
       const d = await resp.json();
       if (!d.ok) throw new Error(d.erro || "Falha ao consultar OLT");
       const tot = d.totais || {};
-      state.quickPromptContext = `Analise a saúde da OLT ${d.host}: verifique PONs com mais LOSS ou DyingGasp, uplinks da OLT e cruze uma amostra de clientes afetados no IXC.`;
+      state.quickPromptContext = `Analise a saúde da OLT ${d.host}: cruze Zabbix (PONs com LOSS/DyingGasp e uplinks), SmartOLT (quedas ativas, CTOs, uptime/temperatura/bateria) e Ravicor, e verifique uma amostra de clientes afetados no IXC.`;
 
       const pons = d.pons_afetadas || [];
       const rows = pons.length
@@ -1164,7 +1204,20 @@
         .map(([k, v]) => `<span class="badge badge-neutral">${esc(k)}: ${esc(v)}</span>`)
         .join(" ");
 
+      const soOlt = d.smartolt_olt || null;
+      const soOltBanner = soOlt
+        ? `<div style="margin-bottom:10px;padding:7px 10px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--border);font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <strong>SmartOLT (${esc(soOlt.olt_name)}):</strong>
+            <span>Uptime <span class="mono">${esc(soOlt.uptime || "-")}</span></span>
+            <span>Temp. <span class="mono">${esc(soOlt.env_temp || "-")}</span></span>
+            ${soOlt.voltage != null ? `<span>Tensão <span class="mono">${esc(soOlt.voltage)} V</span></span>` : ""}
+            ${soOlt.power_state === "on_battery" ? '<span class="badge badge-danger">Em bateria</span>' : soOlt.power_state === "normal" ? '<span class="badge badge-ok">Energia normal</span>' : ""}
+            <span class="badge ${Number(soOlt.outages_ativas || 0) ? "badge-danger" : "badge-ok"}">${esc(soOlt.outages_ativas ?? 0)} PON(s) em queda</span>
+          </div>`
+        : "";
+
       el.quickPanelBody.innerHTML = `
+        ${soOltBanner}
         <div class="kpi-row">
           <div class="kpi-card"><span class="kpi-label">PONs</span><span class="kpi-val">${esc(tot.pons_monitoradas ?? 0)}</span></div>
           <div class="kpi-card"><span class="kpi-label">Online / Prov.</span><span class="kpi-val">${esc(tot.online ?? 0)} / ${esc(tot.provisionadas ?? 0)}</span></div>

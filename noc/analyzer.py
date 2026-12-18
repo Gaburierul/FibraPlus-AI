@@ -741,7 +741,10 @@ def _mensagem_deterministica(correlacao: Correlacao, analise: Optional[AnaliseNO
         linhas.append(f"Clientes: {correlacao.clientes_filtrados} {rotulo_clientes}")
     resumo_ixc = getattr(correlacao, "resumo_ixc", "").strip()
     if resumo_ixc:
-        linhas.append(_texto_seguro(resumo_ixc, 280))
+        linhas.append(_texto_seguro(resumo_ixc, 340))
+    resumo_smartolt = getattr(correlacao, "resumo_smartolt", "").strip()
+    if resumo_smartolt:
+        linhas.append(_texto_seguro(resumo_smartolt, 340))
 
     hipoteses_mapa: dict[int, HipoteseGrupo] = {}
     if analise and analise.hipoteses_por_grupo:

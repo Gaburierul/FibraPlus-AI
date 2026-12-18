@@ -257,9 +257,12 @@ def main():
                 status = f"ℹ️ {acao}"
 
             sufixo_ixc = " | 🔎 IXC" if e.get("resumo_ixc") else ""
-            print(f"  [{quando}] {origens:6} | {alertas:2} alertas | {status}{sufixo_ixc}")
+            sufixo_so = " | 📡 SmartOLT" if e.get("resumo_smartolt") else ""
+            print(f"  [{quando}] {origens:6} | {alertas:2} alertas | {status}{sufixo_ixc}{sufixo_so}")
             if e.get("resumo_ixc"):
                 print(f"      ↳ {e['resumo_ixc']}")
+            if e.get("resumo_smartolt"):
+                print(f"      ↳ {e['resumo_smartolt']}")
 
     # 3. Alertas Brutos Recentes Recebidos
     print("\n[3] ÚLTIMOS ALERTAS PROCESSADOS NO LOG")
