@@ -5,6 +5,7 @@
   const state = {
     conversaId: null,
     modelo: "gemini-4-hydrogen",
+    modelos: [],
     conversas: [],
     streaming: false,
     abortCtrl: null,
@@ -19,11 +20,14 @@
     btnNovaConversa: document.getElementById("btn-nova-conversa"),
     btnExportarMd: document.getElementById("btn-exportar-md"),
     btnTema: document.getElementById("btn-tema"),
+    btnPaleta: document.getElementById("btn-paleta"),
+    paletteMenu: document.getElementById("palette-menu"),
     buscaConversas: document.getElementById("busca-conversas"),
     listaConversas: document.getElementById("lista-conversas"),
     historyCount: document.getElementById("history-count"),
     tituloAtivo: document.getElementById("titulo-ativo"),
     statusIntegracoes: document.getElementById("status-integracoes"),
+    modelSwitch: document.querySelector(".model-switch"),
     chatFeed: document.getElementById("chat-feed"),
     emptyState: document.getElementById("empty-state"),
     messagesContainer: document.getElementById("messages-container"),
@@ -99,14 +103,73 @@
     localStorage.setItem("noc_theme", proximo);
   }
 
+  function definirPaleta(paleta) {
+    const validas = ["azul", "verde", "vermelho", "ambar", "roxo", "grafite"];
+    const alvo = validas.includes(paleta) ? paleta : "azul";
+    document.documentElement.setAttribute("data-palette", alvo);
+    localStorage.setItem("noc_palette", alvo);
+    if (el.paletteMenu) {
+      el.paletteMenu.querySelectorAll("[data-set-palette]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.setPalette === alvo);
+      });
+    }
+  }
+
+  function fecharMenuPaleta() {
+    if (!el.paletteMenu || !el.btnPaleta) return;
+    el.paletteMenu.classList.add("hidden");
+    el.btnPaleta.setAttribute("aria-expanded", "false");
+  }
+
+  function definirAbaRapida(tabId) {
+    const botoes = document.querySelectorAll(".quick-tab-btn[data-qtab]");
+    const paineis = document.querySelectorAll("[data-qtab-panel]");
+    if (!botoes.length) return;
+    const existe = Array.from(botoes).some((b) => b.dataset.qtab === tabId);
+    const ativa = existe ? tabId : "noc";
+    botoes.forEach((b) => {
+      const on = b.dataset.qtab === ativa;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    paineis.forEach((p) => {
+      p.classList.toggle("hidden", p.dataset.qtabPanel !== ativa);
+    });
+    localStorage.setItem("noc_quick_tab", ativa);
+  }
+
+  function renderizarSeletorModelos(modelos) {
+    if (!el.modelSwitch || !Array.isArray(modelos) || !modelos.length) return;
+    el.modelSwitch.innerHTML = modelos
+      .map((m) => {
+        const id = m.id || "";
+        const nome = (m.nome || nomeModeloCurto(id)).trim();
+        const hintBruto = (
+          m.hint ||
+          (m.thinking_padrao === "medium" || m.thinking_padrao === "high" ? "Profundo" : "Rápido")
+        ).trim();
+        const mostrarHint = hintBruto && !nome.toLowerCase().includes(hintBruto.toLowerCase());
+        return `<button class="model-opt" data-model="${esc(id)}" type="button" title="${esc(m.perfil || m.rotulo || id)}">
+          <span class="model-name">${esc(nome)}</span>${mostrarHint ? `<span class="model-hint">${esc(hintBruto)}</span>` : ""}
+        </button>`;
+      })
+      .join("");
+    el.modelSwitch.querySelectorAll(".model-opt").forEach((btn) => {
+      btn.addEventListener("click", () => definirModelo(btn.dataset.model));
+    });
+  }
+
   function definirModelo(modelId) {
     state.modelo = modelId;
     document.querySelectorAll(".model-opt").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.model === modelId);
     });
-    const perfil = modelId.includes("neon")
-      ? "Neon (raciocínio profundo)"
-      : "Hydrogen (rápido e equilibrado)";
+    const info = (state.modelos || []).find((m) => m.id === modelId);
+    const perfil = info
+      ? `${info.rotulo || info.nome} (${info.perfil || "ativo"})`
+      : modelId.includes("neon")
+        ? "Neon (raciocínio profundo)"
+        : `${nomeModeloCurto(modelId)} (rápido e equilibrado)`;
     el.composerMeta.textContent = `Modelo ativo: ${perfil}`;
   }
 
@@ -119,6 +182,10 @@
       const resp = await fetch("/api/config");
       if (!resp.ok) return;
       const cfg = await resp.json();
+      if (Array.isArray(cfg.modelos) && cfg.modelos.length) {
+        state.modelos = cfg.modelos;
+        renderizarSeletorModelos(cfg.modelos);
+      }
       if (cfg.modelo_padrao) definirModelo(cfg.modelo_padrao);
       const integ = cfg.integracoes || {};
       const nomes = [
@@ -126,6 +193,8 @@
         ["ixc", "IXC"],
         ["ravicor", "Ravicor"],
         ["smartolt", "SmartOLT"],
+        ["topologia", "Topologia"],
+        integ.nvidia ? ["nvidia", "NVIDIA"] : ["gemini", "Gemini"],
       ];
       el.statusIntegracoes.innerHTML = nomes
         .map(
@@ -520,6 +589,10 @@
               scrollToBottom();
             } else if (ev.tipo === "concluido") {
               statusEl.classList.add("hidden");
+              const chipEl = card.querySelector(".model-chip");
+              if (chipEl && ev.modelo) {
+                chipEl.textContent = nomeModeloCurto(ev.modelo);
+              }
               if (ev.texto_completo) {
                 textoAcumulado = ev.texto_completo;
                 mdBody.innerHTML = renderMarkdown(textoAcumulado);
@@ -598,6 +671,31 @@
   el.backdrop.addEventListener("click", fecharSidebarMobile);
 
   el.btnTema.addEventListener("click", alternarTema);
+  if (el.btnPaleta && el.paletteMenu) {
+    el.btnPaleta.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const abrir = el.paletteMenu.classList.contains("hidden");
+      el.paletteMenu.classList.toggle("hidden", !abrir);
+      el.btnPaleta.setAttribute("aria-expanded", abrir ? "true" : "false");
+    });
+    el.paletteMenu.querySelectorAll("[data-set-palette]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        definirPaleta(btn.dataset.setPalette);
+        fecharMenuPaleta();
+      });
+    });
+    document.addEventListener("click", (e) => {
+      if (!el.paletteMenu.classList.contains("hidden") && !e.target.closest(".palette-wrap")) {
+        fecharMenuPaleta();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") fecharMenuPaleta();
+    });
+  }
+  document.querySelectorAll(".quick-tab-btn[data-qtab]").forEach((btn) => {
+    btn.addEventListener("click", () => definirAbaRapida(btn.dataset.qtab));
+  });
   if (el.btnExportarMd) el.btnExportarMd.addEventListener("click", exportarConversaMarkdown);
   el.btnNovaConversa.addEventListener("click", novaVerificacao);
   el.btnFecharQuick.addEventListener("click", fecharQuickPanel);
@@ -674,6 +772,8 @@
   });
 
   // Boot
+  definirPaleta(document.documentElement.getAttribute("data-palette") || localStorage.getItem("noc_palette") || "azul");
+  definirAbaRapida(localStorage.getItem("noc_quick_tab") || "noc");
   definirModelo(state.modelo);
   carregarConfig();
   carregarConversas();

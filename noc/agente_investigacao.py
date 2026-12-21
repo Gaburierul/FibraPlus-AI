@@ -39,14 +39,18 @@ MODELO_CHAT_PROFUNDO = os.getenv("NOC_CHAT_MODEL_DEEP", "").strip() or "gemini-4
 MODELOS_DISPONIVEIS: dict[str, dict[str, str]] = {
     "gemini-4-hydrogen": {
         "id": "gemini-4-hydrogen",
+        "provider": "gemini",
         "nome": "Hydrogen",
+        "hint": "Rápido",
         "rotulo": "Gemini 4 Hydrogen",
         "perfil": "Rápido e equilibrado para verificações do dia a dia",
         "thinking_padrao": "low",
     },
     "gemini-4-neon": {
         "id": "gemini-4-neon",
+        "provider": "gemini",
         "nome": "Neon",
+        "hint": "Profundo",
         "rotulo": "Gemini 4 Neon",
         "perfil": "Raciocínio profundo para correlações complexas",
         "thinking_padrao": "medium",
@@ -78,33 +82,105 @@ except ValueError:
 CHAT_TIMEOUT_MS = max(15_000, min(CHAT_TIMEOUT_MS, 240_000))
 
 
+def obter_modelos_disponiveis() -> dict[str, dict[str, str]]:
+    """Retorna o catálogo ativo de modelos do painel (NVIDIA NIM + fallback Gemini quando configurada)."""
+    from noc.llm_provider import modelos_nvidia_chat, nvidia_configurada
+
+    if nvidia_configurada():
+        return {**modelos_nvidia_chat(), **MODELOS_DISPONIVEIS}
+    return dict(MODELOS_DISPONIVEIS)
+
+
+def modelo_chat_padrao_ativo() -> str:
+    """Define o modelo padrão ativo conforme provedor configurado e chaves presentes no .env."""
+    from noc.llm_provider import modelos_nvidia_chat, nvidia_configurada, provedor_chat
+
+    if provedor_chat() == "nvidia" and nvidia_configurada():
+        return next(iter(modelos_nvidia_chat().keys()))
+    return MODELO_CHAT_PADRAO if MODELO_CHAT_PADRAO in MODELOS_DISPONIVEIS else "gemini-4-hydrogen"
+
+
+def _modelo_gemini_equivalente(model_id: str) -> tuple[str, str]:
+    """Escolhe o modelo Gemini equivalente (Hydrogen ou Neon) ao acionar fallback de um modelo NVIDIA."""
+    from noc.llm_provider import NVIDIA_MODELO_CHAT_PROFUNDO
+
+    profundo_env = os.getenv("NVIDIA_CHAT_MODEL_DEEP", "").strip() or NVIDIA_MODELO_CHAT_PROFUNDO
+    chave = (model_id or "").strip().lower()
+    if chave == profundo_env.lower() or any(
+        t in chave for t in ("reasoning", "super", "ultra", "deep", "r1", "120b", "235b", "profundo")
+    ):
+        return "gemini-4-neon", MODELOS_DISPONIVEIS["gemini-4-neon"]["thinking_padrao"]
+    return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
+
+
 def resolver_modelo(modelo_solicitado: str | None = None) -> tuple[str, str]:
-    """Retorna ``(model_id, thinking_level)`` validados dentro da allowlist de modelos do painel."""
-    escolha = (modelo_solicitado or "").strip().lower()
-    if escolha in {"hydrogen", "rapido", "rápido"}:
-        escolha = "gemini-4-hydrogen"
-    elif escolha in {"neon", "profundo"}:
-        escolha = "gemini-4-neon"
-    if escolha not in MODELOS_DISPONIVEIS:
-        escolha = MODELO_CHAT_PADRAO if MODELO_CHAT_PADRAO in MODELOS_DISPONIVEIS else "gemini-4-hydrogen"
-    return escolha, MODELOS_DISPONIVEIS[escolha]["thinking_padrao"]
+    """Retorna ``(model_id, thinking_level)`` validados dentro do catálogo ativo do painel."""
+    from noc.llm_provider import eh_modelo_nvidia, modelos_nvidia_chat, nvidia_configurada, provedor_chat
+
+    catalogo = obter_modelos_disponiveis()
+    mapa_ci = {k.lower(): k for k in catalogo}
+    bruto = (modelo_solicitado or "").strip()
+    low = bruto.lower()
+
+    if low == "hydrogen":
+        return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
+    if low == "neon":
+        return "gemini-4-neon", MODELOS_DISPONIVEIS["gemini-4-neon"]["thinking_padrao"]
+
+    nv_modelos = list(modelos_nvidia_chat().keys())
+    if low in {"nvidia", "nvidia_rapido", "nvidia-rapido"}:
+        if nvidia_configurada():
+            chave = nv_modelos[0]
+            return chave, catalogo[chave]["thinking_padrao"]
+        return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
+    if low in {"nvidia_profundo", "nvidia-profundo"}:
+        if nvidia_configurada():
+            chave = nv_modelos[-1]
+            return chave, catalogo[chave]["thinking_padrao"]
+        return "gemini-4-neon", MODELOS_DISPONIVEIS["gemini-4-neon"]["thinking_padrao"]
+
+    if low in {"rapido", "rápido"}:
+        if provedor_chat() == "nvidia" and nvidia_configurada():
+            chave = nv_modelos[0]
+            return chave, catalogo[chave]["thinking_padrao"]
+        return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
+    if low == "profundo":
+        if provedor_chat() == "nvidia" and nvidia_configurada():
+            chave = nv_modelos[-1]
+            return chave, catalogo[chave]["thinking_padrao"]
+        return "gemini-4-neon", MODELOS_DISPONIVEIS["gemini-4-neon"]["thinking_padrao"]
+
+    if low in mapa_ci:
+        canon = mapa_ci[low]
+        return canon, catalogo[canon]["thinking_padrao"]
+
+    if eh_modelo_nvidia(bruto) and nvidia_configurada():
+        return bruto, "low"
+
+    padrao = modelo_chat_padrao_ativo()
+    return padrao, catalogo[padrao]["thinking_padrao"]
 
 
 @functools.lru_cache(maxsize=2)
-def _instrucao_sistema_chat_cache(mtime_regras: float) -> str:
-    del mtime_regras  # usado apenas para invalidar o cache se o arquivo de regras mudar
+def _instrucao_sistema_chat_cache(mtime_regras: float, mtime_topologia: float) -> str:
+    del mtime_regras, mtime_topologia  # usados apenas para invalidar o cache se os arquivos mudarem
+    from noc.topologia import resumo_regras_prompt
+
     regras = REGRAS_TAGS.read_text(encoding="utf-8") if REGRAS_TAGS.exists() else ""
+    topo_regras = resumo_regras_prompt()
     return f"""
-Você é o assistente técnico de investigação de incidentes do NOC da FibraPlus.
+Você é o assistente técnico de investigação de incidentes do NOC da FibraPlus / VIAMS (ASN 61622).
 Fuso horário oficial: America/Campo_Grande (UTC-4). A data e hora atuais acompanham a pergunta do turno.
 
 ## Seu papel
 Ajudar o analista de NOC a investigar incidentes, checar equipamentos, analisar histórico de
 métricas/tráfego/sinal óptico, auditar OLTs PON a PON e cruzar clientes com o IXC Provedor, o
-Ravicor e o SmartOLT usando EXCLUSIVAMENTE as ferramentas somente leitura disponíveis.
+Ravicor, o SmartOLT e a base topológica VIAMS/FibraPlus usando EXCLUSIVAMENTE as ferramentas somente leitura disponíveis.
 
 ## Regras de severidade da rede FibraPlus
 {regras}
+
+{topo_regras}
 
 ## Diretrizes de investigação e precisão
 1. **Sempre consulte dados reais antes de responder.** Nunca invente nomes de hosts, IPs,
@@ -127,7 +203,8 @@ Ravicor e o SmartOLT usando EXCLUSIVAMENTE as ferramentas somente leitura dispon
      * **Ronda geral / incidentes recentes:** emita em paralelo na 1ª rodada `zabbix_problemas_ativos` + `smartolt_olts(modo='outages')` + `ravicor_flow(modo='resumo')` (e aprofunde na 2ª rodada com `zabbix_metricas_host(consultas=[...])` nos equipamentos críticos/ativos para nunca deixar métricas `—`).
      * **Cliente / login / serial / IP / MAC:** use **`noc_diagnosticar_cliente`** (1 chamada já cruza IXC + SmartOLT + outage PON + histórico 24h; passe `incluir_bras=true` quando o cliente estiver online com reclamação de lentidão/perda para ler ping/jitter/packet_loss na BRAS). Só chame `smartolt_onu(modo='tempo_real')` para **1 única ONU** quando precisar da leitura ao vivo direto na OLT (NUNCA em loop).
      * **OLT / PON / queda massiva FTTH:** cruze `zabbix_resumo_olt_pon` + `smartolt_olts(modo='resumo'|'olt'|'outages')` + `ravicor_olts` para confirmar `los` vs `partial_los` vs `power` vs `on_battery` (tensão/temperatura) e listar CTOs/ODBs afetadas. **Importante:** no SmartOLT os nomes das OLTs são amigáveis por cidade/POP (ex.: `RRP - Central`), diferentes dos hostnames do Zabbix — passe o `ip` da OLT (ou o hostname completo do Zabbix) que a ferramenta faz o casamento automático por IP. Se alguma resposta listar `expired_olts` ou `unreachable_olts`, informe explicitamente ao analista.
-     * **Saturação de banda (`>= 90%`), descartes ou instabilidade de borda/BGP:** cruze `zabbix_metricas_host` com `ravicor_flow` (anomalias/eventos DDoS) e `ravicor_infra_servicos` (sensores, IPs públicos em blacklist RBL, DNS Unbound/autoritativo ou downdetector de serviços externos).
+     * **Saturação de banda (`>= 90%`), descartes ou instabilidade de borda/BGP:** cruze `zabbix_metricas_host` com `ravicor_flow` (anomalias/eventos DDoS), `ravicor_infra_servicos` (sensores, IPs públicos em blacklist RBL, DNS ou sites/serviços externos) e **`noc_consultar_topologia`** (para confirmar enlaces OSPF/custos, grupos de capacidade compartilhada `C01..C31`/`C06-SP4`/`BR-MULTI-PTT`, dependências PPPoE/OLT, RUI/A10 e regras `R01–R15` sem inventar caminhos).
+     * **Sites/apps externos lentos ou fora (YouTube, WhatsApp, Google, Instagram, Facebook, UOL, DNS 1.1.1.1/8.8.8.8, rotas VIVO/PTT SP4/ALT/CDN):** chame seletivamente `ravicor_infra_servicos(modo='sites_externos')` e, somente para a sonda com anomalia, aprofunde com `modo='historico_sensor'` (evite consultar todos os módulos do Ravicor quando o problema for restrito a um cliente ou OLT).
 5. **Privacidade / LGPD:** jamais peça ou tente inferir CPF, CNPJ, telefone, endereço
    residencial ou dados de faturas; trabalhe somente com dados técnicos operacionais.
 6. **Formato da resposta:** escreva em português claro, sem abreviações obscuras, com
@@ -140,12 +217,18 @@ Ravicor e o SmartOLT usando EXCLUSIVAMENTE as ferramentas somente leitura dispon
 
 
 def _instrucao_sistema_chat() -> str:
-    """Retorna a instrução de sistema estática (preserva o cache implícito de prefixo do Gemini)."""
+    """Retorna a instrução de sistema estática (preserva o cache implícito de prefixo)."""
+    from noc.topologia import CAMINHO_BASE_PADRAO
+
     try:
-        mtime = REGRAS_TAGS.stat().st_mtime if REGRAS_TAGS.exists() else 0.0
+        mtime_r = REGRAS_TAGS.stat().st_mtime if REGRAS_TAGS.exists() else 0.0
     except OSError:
-        mtime = 0.0
-    return _instrucao_sistema_chat_cache(mtime)
+        mtime_r = 0.0
+    try:
+        mtime_t = CAMINHO_BASE_PADRAO.stat().st_mtime if CAMINHO_BASE_PADRAO.exists() else 0.0
+    except OSError:
+        mtime_t = 0.0
+    return _instrucao_sistema_chat_cache(mtime_r, mtime_t)
 
 
 def _montar_historico_inicial(
@@ -292,6 +375,251 @@ def _reconstruir_steps_stream(
     return resultado
 
 
+class _FallbackParaGemini(Exception):
+    """Sinal interno para acionar fallback automático do NVIDIA NIM para Gemini sem resposta parcial."""
+
+
+def _montar_mensagens_openai(
+    historico_mensagens: list[dict[str, Any]],
+    pergunta_atual: str,
+    system_instruction: str,
+    *,
+    agora: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Converte o histórico do SQLite para ``messages`` no padrão OpenAI Chat Completions."""
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": system_instruction}]
+    for msg in historico_mensagens[-MAX_MENSAGENS_HISTORICO:]:
+        papel = msg.get("papel", "")
+        texto = str(msg.get("conteudo") or "").strip()
+        if not texto:
+            continue
+        if papel in {"user", "assistant"}:
+            msgs.append({"role": papel, "content": texto})
+    ref = agora if agora is not None else datetime.now(FUSO)
+    carimbo = ref.strftime("%d/%m/%Y %H:%M (America/Campo_Grande, UTC-4)")
+    msgs.append({"role": "user", "content": f"[Data/hora atual: {carimbo}]\n{pergunta_atual.strip()}"})
+    return msgs
+
+
+def _investigar_streaming_nvidia(
+    pergunta: str,
+    *,
+    historico_mensagens: list[dict[str, Any]],
+    model_id: str,
+    nome_amigavel: str,
+    thinking_level: str = "low",
+    fallback_permitido: bool,
+) -> Iterator[dict[str, Any]]:
+    """Loop multi-etapas com Function Calling e SSE via NVIDIA NIM (OpenAI-compatible)."""
+    from noc.llm_provider import NvidiaErro, converter_tools_para_openai, stream_nvidia_chat
+
+    system_instruction = _instrucao_sistema_chat()
+    messages = _montar_mensagens_openai(historico_mensagens, pergunta, system_instruction)
+    tools_openai = converter_tools_para_openai(TOOLS_DECLARATIONS)
+    max_tokens_nv = _int_env("NVIDIA_MAX_TOKENS", min(MAX_OUTPUT_TOKENS, 8192), 1024, 32_768)
+    ativar_thinking = thinking_level in {"medium", "high"}
+
+    tokens_totais: dict[str, int] = {}
+    ferramentas_log: list[dict[str, Any]] = []
+    chamadas_realizadas = 0
+    texto_final_acumulado: list[str] = []
+
+    yield {"tipo": "status", "texto": f"Analisando solicitação com {nome_amigavel}..."}
+
+    for rodada in range(1, MAX_RODADAS + 2):
+        ferramentas_rodada = tools_openai if rodada <= MAX_RODADAS else []
+        fim_rodada: dict[str, Any] = {}
+
+        for tentativa in range(1, 3):
+            emitiu_algo = False
+            fim_rodada = {}
+            try:
+                for ev in stream_nvidia_chat(
+                    messages,
+                    tools_openai=ferramentas_rodada,
+                    modelo=model_id,
+                    max_tokens=max_tokens_nv,
+                    enable_thinking=ativar_thinking,
+                ):
+                    tipo_ev = ev.get("tipo")
+                    if tipo_ev == "pensamento":
+                        emitiu_algo = True
+                        yield ev
+                    elif tipo_ev == "texto":
+                        emitiu_algo = True
+                        texto_final_acumulado.append(ev.get("delta", ""))
+                        yield ev
+                    elif tipo_ev == "fim_rodada":
+                        fim_rodada = ev
+                break
+            except NvidiaErro as exc:
+                if tentativa < 2 and not emitiu_algo and exc.transitorio:
+                    yield {
+                        "tipo": "status",
+                        "texto": f"{nome_amigavel} temporariamente instável; tentando novamente...",
+                    }
+                    time.sleep(1.5)
+                    continue
+                if fallback_permitido and not texto_final_acumulado and not ferramentas_log:
+                    raise _FallbackParaGemini(str(exc)) from None
+                yield {"tipo": "erro", "mensagem": str(exc)}
+                return
+            except Exception as exc:  # noqa: BLE001
+                if fallback_permitido and not texto_final_acumulado and not ferramentas_log:
+                    raise _FallbackParaGemini(f"{type(exc).__name__}: {str(exc)[:140]}") from None
+                yield {"tipo": "erro", "mensagem": f"Falha na NVIDIA NIM ({type(exc).__name__}): {str(exc)[:200]}"}
+                return
+
+        _acumular_tokens(tokens_totais, fim_rodada.get("usage"))
+        tool_calls = fim_rodada.get("tool_calls") or []
+        finish_reason = str(fim_rodada.get("finish_reason") or "")
+
+        if not tool_calls:
+            if finish_reason == "length":
+                nota_inc = (
+                    "\n\n> Aviso: a resposta atingiu o limite máximo de tokens de saída configurado "
+                    f"({max_tokens_nv}). Peça 'continue' se precisar do restante."
+                )
+                texto_final_acumulado.append(nota_inc)
+                yield {"tipo": "texto", "delta": nota_inc}
+            yield {
+                "tipo": "concluido",
+                "modelo": model_id,
+                "modelo_rotulo": nome_amigavel,
+                "provedor": "nvidia",
+                "texto_completo": "".join(texto_final_acumulado),
+                "ferramentas_usadas": ferramentas_log,
+                "tokens": tokens_totais,
+                "custo_estimado": calcular_custo_tokens(model_id, tokens_totais),
+            }
+            return
+
+        if rodada > MAX_RODADAS:
+            break
+
+        messages.append({
+            "role": "assistant",
+            "content": fim_rodada.get("content") or "",
+            "tool_calls": [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {
+                        "name": tc["name"],
+                        "arguments": tc.get("arguments_raw") or "{}",
+                    },
+                }
+                for tc in tool_calls
+            ],
+        })
+
+        executar_lote: list[tuple[str, str, str, dict[str, Any]]] = []
+        bloqueadas_lote: list[tuple[str, str]] = []
+        for idx_fc, tc in enumerate(tool_calls):
+            nome_tool = str(tc.get("name") or "")
+            call_id = str(tc.get("id") or f"call_{rodada}_{chamadas_realizadas + idx_fc}")
+            raw_args = tc.get("arguments_raw") or "{}"
+            try:
+                parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                args_dict = parsed if isinstance(parsed, dict) else {}
+            except ValueError:
+                args_dict = {}
+
+            if chamadas_realizadas >= MAX_CHAMADAS_FERRAMENTA:
+                bloqueadas_lote.append((nome_tool, call_id))
+                continue
+
+            chamadas_realizadas += 1
+            rotulo = ROTULOS_FERRAMENTAS.get(nome_tool, f"Executando {nome_tool}")
+            executar_lote.append((nome_tool, call_id, rotulo, args_dict))
+            yield {
+                "tipo": "ferramenta_inicio",
+                "call_id": call_id,
+                "nome": nome_tool,
+                "rotulo": rotulo,
+                "argumentos": args_dict,
+            }
+
+        def _rodar_uma_nv(
+            item: tuple[str, str, str, dict[str, Any]],
+        ) -> tuple[str, str, str, dict[str, Any], bool, str, str, int]:
+            n_tool, cid, rot, adict = item
+            t0 = time.monotonic()
+            ok_r, r_json, res_txt = executar_ferramenta(n_tool, adict)
+            return n_tool, cid, rot, adict, ok_r, r_json, res_txt, round((time.monotonic() - t0) * 1000)
+
+        if len(executar_lote) > 1:
+            with ThreadPoolExecutor(max_workers=min(5, len(executar_lote))) as pool:
+                resultados_lote = list(pool.map(_rodar_uma_nv, executar_lote))
+        else:
+            resultados_lote = [_rodar_uma_nv(it) for it in executar_lote]
+
+        for nome_tool, call_id, rotulo, args_dict, ok, res_json, resumo, duracao_ms in resultados_lote:
+            registro_tool = {
+                "nome": nome_tool,
+                "rotulo": rotulo,
+                "argumentos": args_dict,
+                "ok": ok,
+                "resumo": resumo,
+                "duracao_ms": duracao_ms,
+            }
+            ferramentas_log.append(registro_tool)
+            yield {"tipo": "ferramenta_fim", "call_id": call_id, **registro_tool}
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": nome_tool,
+                "content": res_json,
+            })
+
+        for nome_tool, call_id in bloqueadas_lote:
+            res_json = json.dumps(
+                {
+                    "ok": False,
+                    "erro": (
+                        f"Limite de {MAX_CHAMADAS_FERRAMENTA} consultas por turno atingido. "
+                        "Consolide a resposta com as evidências já coletadas."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": nome_tool,
+                "content": res_json,
+            })
+
+        if rodada == MAX_RODADAS:
+            messages.append({
+                "role": "user",
+                "content": (
+                    "[SISTEMA: limite de rodadas de consulta atingido neste turno. "
+                    "Responda agora ao analista consolidando todas as evidências já coletadas, "
+                    "sem chamar novas ferramentas.]"
+                ),
+            })
+
+        yield {"tipo": "status", "texto": f"Correlacionando evidências com {nome_amigavel}..."}
+
+    aviso_limite = (
+        "\n\n> Limite máximo de rodadas de investigação atingido neste turno. "
+        "Caso precise aprofundar em um equipamento ou cliente específico, envie uma nova pergunta direcionada."
+    )
+    texto_final_acumulado.append(aviso_limite)
+    yield {"tipo": "texto", "delta": aviso_limite}
+    yield {
+        "tipo": "concluido",
+        "modelo": model_id,
+        "modelo_rotulo": nome_amigavel,
+        "provedor": "nvidia",
+        "texto_completo": "".join(texto_final_acumulado),
+        "ferramentas_usadas": ferramentas_log,
+        "tokens": tokens_totais,
+        "custo_estimado": calcular_custo_tokens(model_id, tokens_totais),
+    }
+
+
 def investigar_streaming(
     pergunta: str,
     *,
@@ -301,11 +629,57 @@ def investigar_streaming(
 ) -> Iterator[dict[str, Any]]:
     """Executa investigação multi-etapas com Function Calling e streaming SSE.
 
+    Usa NVIDIA NIM quando configurada e selecionada, com fallback automático para
+    Google Gemini (Hydrogen/Neon) caso ``NVIDIA_API_KEY`` esteja ausente ou a API
+    da NVIDIA falhe antes de iniciar a resposta.
+
     Emite dicionários com a chave ``tipo``:
     ``status``, ``pensamento``, ``ferramenta_inicio``, ``ferramenta_fim``,
     ``texto``, ``concluido`` ou ``erro``.
     """
+    from noc.llm_provider import eh_modelo_nvidia, fallback_gemini_ativo, gemini_configurada, nvidia_configurada
+
     model_id, thinking_level = resolver_modelo(modelo)
+    catalogo = obter_modelos_disponiveis()
+
+    # Caminho NVIDIA NIM (somente quando não há client Gemini injetado em testes)
+    if client is None and eh_modelo_nvidia(model_id):
+        pode_fallback = fallback_gemini_ativo() and gemini_configurada(chat=True)
+        if nvidia_configurada():
+            nome_nv = catalogo.get(model_id, {}).get("rotulo") or f"NVIDIA ({model_id.split('/')[-1]})"
+            try:
+                yield from _investigar_streaming_nvidia(
+                    pergunta,
+                    historico_mensagens=historico_mensagens or [],
+                    model_id=model_id,
+                    nome_amigavel=nome_nv,
+                    thinking_level=thinking_level,
+                    fallback_permitido=pode_fallback,
+                )
+                return
+            except _FallbackParaGemini as fb:
+                model_id, thinking_level = _modelo_gemini_equivalente(model_id)
+                nome_gem_fb = MODELOS_DISPONIVEIS[model_id]["rotulo"]
+                yield {
+                    "tipo": "status",
+                    "texto": f"NVIDIA NIM indisponível ({fb}); alternando automaticamente para {nome_gem_fb}...",
+                }
+        elif pode_fallback:
+            model_id, thinking_level = _modelo_gemini_equivalente(model_id)
+            nome_gem_fb = MODELOS_DISPONIVEIS[model_id]["rotulo"]
+            yield {
+                "tipo": "status",
+                "texto": f"NVIDIA_API_KEY não configurada; usando fallback {nome_gem_fb}...",
+            }
+        else:
+            yield {
+                "tipo": "erro",
+                "mensagem": "NVIDIA_API_KEY não configurada no .env e fallback Gemini indisponível.",
+            }
+            return
+
+    if model_id not in MODELOS_DISPONIVEIS:
+        model_id, thinking_level = _modelo_gemini_equivalente(model_id)
     nome_amigavel = MODELOS_DISPONIVEIS[model_id]["rotulo"]
 
     try:
@@ -447,6 +821,7 @@ def investigar_streaming(
                 "tipo": "concluido",
                 "modelo": model_id,
                 "modelo_rotulo": nome_amigavel,
+                "provedor": "gemini",
                 "texto_completo": "".join(texto_final_acumulado),
                 "ferramentas_usadas": ferramentas_log,
                 "tokens": tokens_totais,
@@ -568,6 +943,7 @@ def investigar_streaming(
         "tipo": "concluido",
         "modelo": model_id,
         "modelo_rotulo": nome_amigavel,
+        "provedor": "gemini",
         "texto_completo": "".join(texto_final_acumulado),
         "ferramentas_usadas": ferramentas_log,
         "tokens": tokens_totais,

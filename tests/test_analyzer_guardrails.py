@@ -375,7 +375,7 @@ class AnalyzerGuardrailTests(unittest.TestCase):
             ),
             usage={"total_input_tokens": 100, "total_output_tokens": 50, "total_tokens": 150},
         )
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake-test-key"}):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake-test-key", "NVIDIA_API_KEY": ""}):
             with patch("noc.analyzer._chamar_gemini", return_value=fake_inter):
                 res = analisar(correlacao, usar_ia=True)
 

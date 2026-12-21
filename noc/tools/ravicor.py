@@ -1,10 +1,152 @@
 """Ferramentas somente leitura do Ravicor v7.2 (OLTs, Flow/Anti-DDoS, BRAS, RBL, DNS e Serviços)."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from noc.parser import normalizar
 from noc.tools.comum import _fmt_bps, _fmt_bytes, _fmt_pps
+
+_STATUS_SENSOR_RAVICOR = {
+    1: "Offline",
+    2: "Pausado",
+    3: "Alerta",
+    4: "Crítico",
+    6: "OK",
+}
+
+
+def _classificar_grupo_externo(nome_grupo: str) -> str | None:
+    gn = normalizar(nome_grupo)
+    if "site" in gn:
+        return "sites"
+    if gn == "rotas" or gn.startswith("rota "):
+        return "rotas"
+    if gn == "dns":
+        return "dns_externo"
+    return None
+
+
+def _parse_float_seguro(valor: Any) -> float | None:
+    if valor is None:
+        return None
+    txt = str(valor).strip().replace(",", ".")
+    if not txt:
+        return None
+    try:
+        return float(txt)
+    except ValueError:
+        return None
+
+
+def _resumir_historico_sensor(hist: dict[str, Any], *, horas: int = 4) -> dict[str, Any]:
+    """Compacta série minuto a minuto de um sensor Ravicor em estatísticas + janelas fora."""
+    pontos_raw = hist.get("data") if isinstance(hist, dict) else []
+    if not isinstance(pontos_raw, list):
+        pontos_raw = []
+
+    pontos_parsed: list[tuple[datetime | None, dict[str, Any]]] = []
+    for p in pontos_raw:
+        if not isinstance(p, dict):
+            continue
+        ts_raw = str(p.get("timestamp") or "").strip()
+        dt = None
+        if ts_raw:
+            try:
+                dt = datetime.strptime(ts_raw[:19], "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                dt = None
+        pontos_parsed.append((dt, p))
+
+    dts_validos = [dt for dt, _ in pontos_parsed if dt is not None]
+    if dts_validos and horas > 0:
+        ref_fim = max(dts_validos)
+        corte = ref_fim - timedelta(hours=horas)
+        pontos = [p for dt, p in pontos_parsed if dt is None or dt >= corte]
+    else:
+        pontos = [p for _, p in pontos_parsed]
+
+    latencias: list[float] = []
+    jitters: list[float] = []
+    perdas: list[float] = []
+    por_status: dict[str, int] = {}
+    incidentes: list[dict[str, Any]] = []
+    inc_aberto: dict[str, Any] | None = None
+    ultimas: list[dict[str, Any]] = []
+
+    for p in pontos:
+        st_cod = int(p.get("status") or 0)
+        st_txt = str(p.get("status_text") or _STATUS_SENSOR_RAVICOR.get(st_cod, f"Status {st_cod}"))
+        por_status[st_txt] = por_status.get(st_txt, 0) + 1
+        ts = str(p.get("timestamp") or "")
+
+        vals_dict: dict[str, str] = {}
+        for v in (p.get("values") or []):
+            if not isinstance(v, dict):
+                continue
+            vname = str(v.get("name") or "")
+            vnorm = normalizar(vname)
+            vnum = _parse_float_seguro(v.get("value"))
+            if v.get("value") not in (None, ""):
+                vals_dict[vname] = f"{v.get('value')}{v.get('unit') or ''}".strip()
+            if vnum is None:
+                continue
+            if "latencia" in vnorm or "ping" in vnorm:
+                latencias.append(vnum)
+            elif "jitter" in vnorm:
+                jitters.append(vnum)
+            elif "perda" in vnorm or "loss" in vnorm:
+                perdas.append(vnum)
+
+        ruim = st_cod not in {6, 2}
+        if ruim:
+            if inc_aberto is None:
+                inc_aberto = {"inicio": ts, "fim": ts, "status": st_txt, "amostras": 1}
+            else:
+                inc_aberto["fim"] = ts
+                inc_aberto["amostras"] += 1
+        elif inc_aberto is not None:
+            incidentes.append(inc_aberto)
+            inc_aberto = None
+
+        ultimas.append({"timestamp": ts, "status": st_txt, "valores": vals_dict})
+
+    if inc_aberto is not None:
+        incidentes.append(inc_aberto)
+
+    def _stats(arr: list[float]) -> dict[str, float] | None:
+        if not arr:
+            return None
+        ord_arr = sorted(arr)
+        p95_idx = min(len(ord_arr) - 1, int(round(0.95 * (len(ord_arr) - 1))))
+        return {
+            "min": round(ord_arr[0], 2),
+            "media": round(sum(ord_arr) / len(ord_arr), 2),
+            "p95": round(ord_arr[p95_idx], 2),
+            "max": round(ord_arr[-1], 2),
+            "ultima": round(arr[-1], 2),
+        }
+
+    return {
+        "sensor_id": hist.get("sensor_id"),
+        "sensor_nome": hist.get("sensor_name"),
+        "sensor_tag": hist.get("sensor_tag"),
+        "janela_horas": horas,
+        "inicio_amostra": pontos[0].get("timestamp") if pontos else None,
+        "fim_amostra": pontos[-1].get("timestamp") if pontos else None,
+        "total_amostras": len(pontos),
+        "por_status": por_status,
+        "latencia_ms": _stats(latencias),
+        "jitter_ms": _stats(jitters),
+        "perda_pacotes_pct": {
+            **(_stats(perdas) or {}),
+            "amostras_com_perda": sum(1 for x in perdas if x > 0),
+        }
+        if perdas
+        else None,
+        "janelas_degradacao": incidentes[-10:],
+        "ultimas_leituras": ultimas[-10:],
+    }
 
 
 def _tool_ravicor_consultar(args: dict[str, Any]) -> dict[str, Any]:
@@ -332,12 +474,38 @@ def _tool_ravicor_flow(args: dict[str, Any]) -> dict[str, Any]:
     from clients.ravicor import RavicorClient
 
     modo = str(args.get("modo") or "resumo").strip().lower()
-    if modo not in {"resumo", "anomalias", "eventos", "ao_vivo", "top", "bgp", "exporters"}:
+    if modo not in {"resumo", "anomalias", "eventos", "ao_vivo", "top", "bgp", "exporters", "saude", "detalhe_evento"}:
         modo = "resumo"
     termo = normalizar(str(args.get("termo") or ""))
     limite = max(1, min(int(args.get("limite", 20)), 60))
 
     with RavicorClient() as ravi:
+        if modo == "saude":
+            saude = ravi.flow_health()
+            manut = ravi.flow_maintenance()
+            manut_ativas = [m for m in manut if isinstance(m, dict) and int(m.get("ativa") or 0) == 1]
+            dets = ravi.flow_detections()
+            dets_ativas = [d for d in dets if isinstance(d, dict) and int(d.get("ativo") or 0) == 1]
+            return {
+                "ok": True,
+                "modo": "saude",
+                "coletor_online": saude.get("collector_online"),
+                "idade_snapshot_s": saude.get("snapshot_age_sec"),
+                "flows_por_seg": saude.get("fps"),
+                "pps": saude.get("pps"),
+                "health": saude.get("health") or {},
+                "deteccoes_ativas": len(dets_ativas),
+                "deteccoes_total": len(dets),
+                "manutencoes_ativas": manut_ativas[:10],
+                "ultimas_manutencoes": manut[:5],
+            }
+
+        if modo == "detalhe_evento":
+            ev_id = args.get("event_id")
+            if ev_id is None or not str(ev_id).strip().isdigit():
+                return {"ok": False, "erro": "Informe 'event_id' numérico para modo='detalhe_evento'."}
+            det = ravi.flow_event(int(ev_id))
+            return {"ok": True, "modo": "detalhe_evento", "event_id": int(ev_id), "evento": det}
         if modo == "anomalias":
             somente_ativas = bool(args.get("somente_ativos", True))
             brutas = ravi.flow_anomalies()
@@ -558,6 +726,13 @@ def _tool_ravicor_concentradoras(args: dict[str, Any]) -> dict[str, Any]:
                                 hist_itens = raw_hist[: min(limite, 15)]
                         except Exception:  # noqa: BLE001
                             pass
+                        trafego_vivo = None
+                        if bool(args.get("incluir_trafego", False)):
+                            try:
+                                tr_resp = ravi.concentradora_user_traffic(uname, int(cid))
+                                trafego_vivo = tr_resp.get("data", tr_resp) if isinstance(tr_resp, dict) else None
+                            except Exception:  # noqa: BLE001
+                                trafego_vivo = None
                         encontrados.append({
                             "concentradora_id": det.get("concentradora_id", cid),
                             "concentradora": det.get("concentradora_nome") or c.get("nome"),
@@ -572,6 +747,7 @@ def _tool_ravicor_concentradoras(args: dict[str, Any]) -> dict[str, Any]:
                             "packet_loss": det.get("packet_loss"),
                             "quedas_linkdown": det.get("linkdown_count"),
                             "data_desconexao": det.get("data_desconexao"),
+                            **({"trafego_ao_vivo": trafego_vivo} if trafego_vivo else {}),
                             "historico_sessoes": hist_itens,
                         })
                         break
@@ -651,13 +827,154 @@ def _tool_ravicor_infra_servicos(args: dict[str, Any]) -> dict[str, Any]:
     from clients.ravicor import RavicorClient
 
     modo = str(args.get("modo") or "alertas").strip().lower()
-    if modo not in {"alertas", "dispositivo", "topologia", "ipdocs_rbl", "dns", "servicos"}:
+    if modo not in {
+        "alertas",
+        "dispositivo",
+        "topologia",
+        "ipdocs_rbl",
+        "dns",
+        "servicos",
+        "sites_externos",
+        "historico_sensor",
+    }:
         modo = "alertas"
     termo_raw = str(args.get("termo") or "").strip()
     termo = normalizar(termo_raw)
     limite = max(1, min(int(args.get("limite", 25)), 60))
 
     with RavicorClient() as ravi:
+        if modo == "sites_externos":
+            topo = ravi.device_topology()
+            grupos_raw = topo.get("groups") if isinstance(topo, dict) else []
+            sondas: dict[str, list[dict[str, Any]]] = {"sites": [], "rotas": [], "dns_externo": []}
+            com_falha: list[dict[str, Any]] = []
+
+            for g in grupos_raw or []:
+                if not isinstance(g, dict):
+                    continue
+                bucket = _classificar_grupo_externo(str(g.get("name") or ""))
+                if not bucket:
+                    continue
+                for d in g.get("devices") or []:
+                    if not isinstance(d, dict):
+                        continue
+                    dnome = str(d.get("name") or "")
+                    dip = str(d.get("ip") or "")
+                    if termo and termo not in normalizar(f"{dnome} {dip} {g.get('name', '')}"):
+                        continue
+                    for s in d.get("sensors") or []:
+                        if not isinstance(s, dict):
+                            continue
+                        st_cod = int(s.get("status") or 0)
+                        pausado = int(s.get("pausar") or 0) == 1
+                        st_txt = "Pausado" if pausado else _STATUS_SENSOR_RAVICOR.get(st_cod, f"Status {st_cod}")
+                        item_sonda = {
+                            "categoria": bucket,
+                            "grupo": g.get("name"),
+                            "device_id": d.get("id"),
+                            "sensor_id": s.get("id"),
+                            "nome": dnome,
+                            "alvo": dip,
+                            "sensor": s.get("name"),
+                            "status_cod": st_cod,
+                            "status": st_txt,
+                            "valor": s.get("value"),
+                        }
+                        sondas[bucket].append(item_sonda)
+                        if not pausado and st_cod not in {6, 2}:
+                            com_falha.append(item_sonda)
+
+            downdetector: dict[str, Any] = {}
+            try:
+                svcs_resp = ravi.services_list()
+                cfg = ravi.services_config()
+                match_svcs = []
+                if termo:
+                    for s in svcs_resp.get("data") or []:
+                        if not isinstance(s, dict):
+                            continue
+                        if termo in normalizar(f"{s.get('nome', '')} {s.get('categoria', '')} {s.get('slug', '')}"):
+                            match_svcs.append({
+                                "id": s.get("id"),
+                                "nome": s.get("nome"),
+                                "categoria": s.get("categoria"),
+                                "slug": s.get("slug"),
+                            })
+                            if len(match_svcs) >= min(limite, 20):
+                                break
+                downdetector = {
+                    "ativo": bool(svcs_resp.get("ativo")),
+                    "uf_referencia": cfg.get("minha_uf"),
+                    "total_servicos_catalogo": svcs_resp.get("total", 0),
+                    "alertas_abertos": svcs_resp.get("alertas_abertos", 0),
+                    **({"servicos_filtrados": match_svcs} if termo else {}),
+                }
+            except Exception as exc:  # noqa: BLE001
+                downdetector = {"erro": str(exc)[:140]}
+
+            return {
+                "ok": True,
+                "modo": "sites_externos",
+                "total_sondas": sum(len(v) for v in sondas.values()),
+                "total_com_falha": len(com_falha),
+                "com_falha": com_falha,
+                "sites": sondas["sites"],
+                "rotas": sondas["rotas"],
+                "dns_externo": sondas["dns_externo"],
+                "downdetector": downdetector,
+            }
+
+        if modo == "historico_sensor":
+            sensor_id = args.get("sensor_id")
+            horas = max(1, min(int(args.get("horas", 4)), 24))
+            data_ini = str(args.get("data_inicio") or "").strip() or None
+            data_fim = str(args.get("data_fim") or "").strip() or None
+            alvo_meta: dict[str, Any] = {}
+
+            if sensor_id is None:
+                if not termo:
+                    return {
+                        "ok": False,
+                        "erro": "Para modo='historico_sensor', informe 'sensor_id' ou 'termo' (ex.: 'YOUTUBE', 'WHATSAPP', 'VIVO').",
+                    }
+                topo = ravi.device_topology()
+                candidatos: list[tuple[int, dict[str, Any]]] = []
+                for g in (topo.get("groups") or []):
+                    if not isinstance(g, dict):
+                        continue
+                    prio = 0 if _classificar_grupo_externo(str(g.get("name") or "")) else 1
+                    for d in g.get("devices") or []:
+                        if not isinstance(d, dict):
+                            continue
+                        hay = normalizar(f"{d.get('name', '')} {d.get('ip', '')} {g.get('name', '')}")
+                        if termo not in hay:
+                            continue
+                        for s in d.get("sensors") or []:
+                            if isinstance(s, dict) and s.get("id") is not None:
+                                candidatos.append((
+                                    prio,
+                                    {
+                                        "sensor_id": s["id"],
+                                        "dispositivo": d.get("name"),
+                                        "alvo": d.get("ip"),
+                                        "grupo": g.get("name"),
+                                        "sensor": s.get("name"),
+                                    },
+                                ))
+                if not candidatos:
+                    return {"ok": False, "erro": f"Nenhum sensor encontrado para o termo '{termo_raw}'."}
+                candidatos.sort(key=lambda x: x[0])
+                alvo_meta = candidatos[0][1]
+                sensor_id = alvo_meta["sensor_id"]
+
+            hist = ravi.device_sensor_history(int(sensor_id), start_date=data_ini, end_date=data_fim)
+            resumo = _resumir_historico_sensor(hist, horas=horas)
+            return {
+                "ok": True,
+                "modo": "historico_sensor",
+                **({"alvo": alvo_meta} if alvo_meta else {}),
+                **resumo,
+            }
         if modo == "dispositivo":
             dev_id = args.get("device_id")
             if dev_id is not None:

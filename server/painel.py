@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import threading
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +35,17 @@ load_dotenv(RAIZ / ".env")
 
 from clients.smartolt import smartolt_configurado  # noqa: E402
 from noc.agente_investigacao import (  # noqa: E402
-    MODELOS_DISPONIVEIS,
-    MODELO_CHAT_PADRAO,
     investigar_streaming,
+    modelo_chat_padrao_ativo,
+    obter_modelos_disponiveis,
     resolver_modelo,
 )
+from noc.llm_provider import (  # noqa: E402
+    fallback_gemini_ativo,
+    nvidia_configurada,
+    provedor_chat,
+)
+from noc.topologia import carregar_topologia  # noqa: E402
 from noc.alert_store import AlertStore  # noqa: E402
 from noc.chat_store import ChatStore  # noqa: E402
 from noc.consulta import FUSO  # noqa: E402
@@ -61,6 +69,16 @@ from noc.relatorios import (  # noqa: E402
 
 PASTA_ESTATICOS = Path(__file__).resolve().parent / "static" / "painel"
 PASTA_RELATORIOS = PASTA_RELATORIOS_PADRAO
+PASTA_LOGS_PAINEL = RAIZ / "logs"
+PASTA_LOGS_PAINEL.mkdir(exist_ok=True)
+log_painel = logging.getLogger("noc.painel")
+if not log_painel.handlers:
+    _fh_painel = RotatingFileHandler(
+        PASTA_LOGS_PAINEL / "painel.log", maxBytes=5_000_000, backupCount=5, encoding="utf-8"
+    )
+    _fh_painel.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    log_painel.addHandler(_fh_painel)
+    log_painel.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
 store = ChatStore()
 filtros_alertas_store = GerenciadorFiltrosAlertas()
 alertas_store = AlertStore()
@@ -82,17 +100,17 @@ if PASTA_ESTATICOS.exists():
 
 class NovaConversaReq(BaseModel):
     titulo: str = Field(default="Nova verificação", max_length=100)
-    modelo: str = Field(default=MODELO_CHAT_PADRAO, max_length=60)
+    modelo: str | None = Field(default=None, max_length=120)
 
 
 class AtualizarConversaReq(BaseModel):
     titulo: str | None = Field(default=None, max_length=100)
-    modelo: str | None = Field(default=None, max_length=60)
+    modelo: str | None = Field(default=None, max_length=120)
 
 
 class NovaMensagemReq(BaseModel):
     conteudo: str = Field(..., min_length=1, max_length=32000)
-    modelo: str | None = Field(default=None, max_length=60)
+    modelo: str | None = Field(default=None, max_length=120)
 
 
 class GerarRelatorioReq(BaseModel):
@@ -147,16 +165,23 @@ async def health() -> dict[str, Any]:
 
 @app.get("/api/config")
 async def obter_config() -> dict[str, Any]:
-    modelo_padrao, _ = resolver_modelo(MODELO_CHAT_PADRAO)
+    modelo_padrao = modelo_chat_padrao_ativo()
+    modelos = list(obter_modelos_disponiveis().values())
+    nv_ok = nvidia_configurada()
+    topo_ok = carregar_topologia().disponivel
     return {
         "modelo_padrao": modelo_padrao,
-        "modelos": list(MODELOS_DISPONIVEIS.values()),
+        "modelos": modelos,
+        "provedor_ativo": "nvidia" if (provedor_chat() == "nvidia" and nv_ok) else "gemini",
+        "fallback_gemini": fallback_gemini_ativo(),
         "integracoes": {
             "zabbix": bool(os.getenv("ZABBIX_URL") and os.getenv("ZABBIX_TOKEN")),
             "ixc": bool(os.getenv("IXC_BASE_URL") and os.getenv("IXC_API_HASH")),
             "ravicor": bool(os.getenv("RAVICOR_URL") and os.getenv("RAVICOR_TOKEN")),
             "smartolt": smartolt_configurado(),
+            "nvidia": nv_ok,
             "gemini": bool(os.getenv("GEMINI_CHAT_API_KEY") or os.getenv("GEMINI_API_KEY")),
+            "topologia": topo_ok,
         },
     }
 
@@ -262,6 +287,7 @@ async def enviar_mensagem_chat(conversa_id: str, req: NovaMensagemReq):
                         evento = {**evento, "novo_titulo": novo_titulo}
                 loop.call_soon_threadsafe(fila.put_nowait, evento)
         except Exception as exc:  # noqa: BLE001
+            log_painel.exception("Erro interno na thread do agente investigativo (%s)", type(exc).__name__)
             loop.call_soon_threadsafe(
                 fila.put_nowait,
                 {"tipo": "erro", "mensagem": f"Erro interno na investigação ({type(exc).__name__})."},
@@ -417,7 +443,7 @@ async def rapido_consumo() -> dict[str, Any]:
 
 @app.get("/api/rapido/flow")
 async def rapido_flow(
-    modo: str = Query(default="resumo", pattern="^(resumo|anomalias|eventos|ao_vivo|top|bgp|exporters)$"),
+    modo: str = Query(default="resumo", pattern="^(resumo|anomalias|eventos|ao_vivo|top|bgp|exporters|saude)$"),
     termo: str = Query(default="", max_length=100),
     somente_ativos: bool = Query(default=False),
 ) -> JSONResponse:
@@ -442,8 +468,10 @@ async def rapido_ravicor_olts(
 
 @app.get("/api/rapido/ravicor-rede")
 async def rapido_ravicor_rede(
-    modo: str = Query(default="bras", pattern="^(bras|rbl|dns|alertas|servicos)$"),
+    modo: str = Query(default="bras", pattern="^(bras|rbl|dns|alertas|servicos|sites_externos|historico_sensor)$"),
     termo: str = Query(default="", max_length=100),
+    sensor_id: int | None = Query(default=None, ge=1),
+    horas: int = Query(default=4, ge=1, le=24),
 ) -> JSONResponse:
     if modo == "bras":
         return await asyncio.to_thread(
@@ -459,6 +487,13 @@ async def rapido_ravicor_rede(
         elif t:
             args_rbl["termo"] = t
         return await asyncio.to_thread(_executar_rapido_json, "ravicor_infra_servicos", args_rbl)
+    if modo == "historico_sensor":
+        args_hist: dict[str, Any] = {"modo": "historico_sensor", "horas": horas}
+        if sensor_id is not None:
+            args_hist["sensor_id"] = sensor_id
+        if termo.strip():
+            args_hist["termo"] = termo.strip()
+        return await asyncio.to_thread(_executar_rapido_json, "ravicor_infra_servicos", args_hist)
     args_infra: dict[str, Any] = {"modo": modo, "limite": 35}
     if termo.strip():
         args_infra["termo"] = termo.strip()
@@ -718,5 +753,6 @@ async def api_alertas_feed(
 if __name__ == "__main__":
     import uvicorn
 
+    host = os.getenv("NOC_PAINEL_HOST", "127.0.0.1").strip() or "127.0.0.1"
     porta = int(os.getenv("NOC_PAINEL_PORT", "8090"))
-    uvicorn.run("server.painel:app", host="127.0.0.1", port=porta, reload=False)
+    uvicorn.run("server.painel:app", host=host, port=porta, reload=False)

@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -166,6 +167,8 @@ if not MODO_TESTE:
 
 _ENVIO_LOCK = threading.Lock()
 MAX_ENVIOS_LOG_BYTES = _int_env("NOC_ENVIOS_MAX_BYTES", 10_485_760, 102_400, 104_857_600)
+MAX_ENVIOS_BACKUPS = _int_env("NOC_ENVIOS_BACKUP_COUNT", 12, 1, 60)
+_INICIADO_MONOTONIC = time.monotonic()
 alert_store = AlertStore()
 filtros_store = GerenciadorFiltrosAlertas()
 
@@ -179,6 +182,13 @@ def _registrar_envio(registro: dict[str, Any]) -> None:
                 arquivo_rot = PASTA_LOGS / f"envios_{carimbo}.jsonl"
                 destino.replace(arquivo_rot)
                 log.info("Rotação automática de envios.jsonl -> %s", arquivo_rot.name)
+                rotacionados = sorted(PASTA_LOGS.glob("envios_*.jsonl"))
+                for antigo in rotacionados[:-MAX_ENVIOS_BACKUPS]:
+                    try:
+                        antigo.unlink()
+                        log.info("Backup antigo removido: %s", antigo.name)
+                    except OSError:
+                        pass
         except OSError as exc:
             log.warning("Falha ao rotacionar envios.jsonl (%s); mantendo arquivo atual", type(exc).__name__)
         with open(destino, "a", encoding="utf-8") as f:
@@ -269,6 +279,10 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
 
     registro.update(origem=resultado.origem, erros=resultado.erros, tokens=resultado.tokens,
                     caracteres_mensagem=len(resultado.mensagem))
+    if getattr(resultado, "modelo", ""):
+        registro["modelo"] = resultado.modelo
+    if getattr(resultado, "provedor", ""):
+        registro["provedor"] = resultado.provedor
     if MODO_TESTE and USAR_IA and not IA_NO_TESTE:
         registro["ia_no_teste"] = "desativada; habilite NOC_AI_IN_TEST_MODE=true para permitir chamadas Gemini"
         log.info("Modo de teste sem chamada Gemini; defina NOC_AI_IN_TEST_MODE=true para habilitar")
@@ -378,17 +392,43 @@ AGRUPADORES = {
 }
 
 
+async def _loop_manutencao_sqlite() -> None:
+    """Compacta WAL e limpa histórico antigo de alertas a cada 24h (nunca apaga ativos)."""
+    while True:
+        await asyncio.sleep(86_400)
+        try:
+            res = await asyncio.to_thread(alert_store.manutencao_periodica)
+            if res["envios_removidos"] or res["incidentes_removidos"]:
+                log.info(
+                    "Manutenção diária SQLite: %d envio(s) e %d incidente(s) resolvido(s) antigo(s) removidos",
+                    res["envios_removidos"],
+                    res["incidentes_removidos"],
+                )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Falha na manutenção diária do SQLite (%s)", type(exc).__name__)
+
+
 @asynccontextmanager
 async def _ciclo_de_vida(_: FastAPI):
     log.info("Webhook iniciado | modo_teste=%s | ia=%s | ia_no_teste=%s | ia_auto_envio=%s | "
              "silêncio=%ss | máx=%ss | sev_min=%s",
              MODO_TESTE, USAR_IA, IA_NO_TESTE, IA_AUTO_ENVIO,
              SILENCIO_S, ESPERA_MAX_S, SEVERIDADE_MINIMA)
-    yield
-    for origem, agrupador in AGRUPADORES.items():
-        log.info("Encerrando: processando lote pendente | origem=%s | %d alerta(s)",
-                 origem, agrupador.pendentes)
-        await agrupador.descarregar()
+    try:
+        res_init = await asyncio.to_thread(alert_store.manutencao_periodica)
+        if res_init["envios_removidos"] or res_init["incidentes_removidos"]:
+            log.info("Manutenção inicial SQLite: %s", res_init)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Manutenção inicial SQLite ignorada (%s)", type(exc).__name__)
+    tarefa_manut = asyncio.create_task(_loop_manutencao_sqlite())
+    try:
+        yield
+    finally:
+        tarefa_manut.cancel()
+        for origem, agrupador in AGRUPADORES.items():
+            log.info("Encerrando: processando lote pendente | origem=%s | %d alerta(s)",
+                     origem, agrupador.pendentes)
+            await agrupador.descarregar()
 
 
 app = FastAPI(
@@ -402,8 +442,15 @@ app = FastAPI(
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
-    # O poller só precisa deste estado para bloquear envio real acidental.
-    return {"status": "ok", "modo_teste": MODO_TESTE}
+    # O poller só precisa de status/modo_teste; métricas extras auxiliam monitoramento externo.
+    return {
+        "status": "ok",
+        "modo_teste": MODO_TESTE,
+        "mensageiro": MENSAGEIRO,
+        "uptime_s": round(time.monotonic() - _INICIADO_MONOTONIC),
+        "pendentes_ravi": AGRUPADORES["RAVI"].pendentes,
+        "pendentes_zabbix": AGRUPADORES["ZABBIX"].pendentes,
+    }
 
 
 async def _ler_payload_json(request: Request) -> dict[str, Any]:

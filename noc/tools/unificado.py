@@ -573,5 +573,88 @@ def _tool_noc_saude_e_logs(args: dict[str, Any]) -> dict[str, Any]:
 
         resultado["conectividade_apis"] = apis
 
+    try:
+        from noc.llm_provider import (
+            fallback_gemini_ativo,
+            gemini_configurada,
+            modelo_nvidia_webhook,
+            nvidia_configurada,
+            provedor_chat,
+            provedor_webhook,
+        )
+        from noc.topologia import carregar_topologia
+
+        topo = carregar_topologia()
+        resultado["topologia"] = {
+            "disponivel": topo.disponivel,
+            "equipamentos": len(topo.equipamentos),
+            "enlaces_ospf": len(topo.ospf_links),
+            "regras": len(topo.regras),
+        }
+        resultado["provedores_ia"] = {
+            "webhook_preferencial": provedor_webhook(),
+            "chat_preferencial": provedor_chat(),
+            "nvidia_configurada": nvidia_configurada(),
+            "nvidia_modelo_webhook": modelo_nvidia_webhook(),
+            "gemini_configurada": gemini_configurada(chat=True),
+            "fallback_gemini_ativo": fallback_gemini_ativo(),
+        }
+    except Exception:  # noqa: BLE001
+        pass
+
     return resultado
+
+
+def _tool_noc_consultar_topologia(args: dict[str, Any]) -> dict[str, Any]:
+    """Consulta determinística (0 chamadas externas) à base topológica VIAMS/FibraPlus."""
+    from noc.topologia import (
+        carregar_topologia,
+        consultar_equipamento,
+        consultar_pppoe,
+        consultar_regra,
+        consultar_servicos,
+        consultar_uplinks,
+    )
+
+    modo = str(args.get("modo") or "equipamento").strip().lower()
+    termo = str(args.get("termo") or "").strip()
+
+    if modo == "equipamento":
+        if not termo:
+            base = carregar_topologia()
+            return {
+                "ok": base.disponivel,
+                "data_base": base.data_consolidacao,
+                "asn": base.asn,
+                "total_equipamentos": len(base.equipamentos),
+                "equipamentos": base.equipamentos[:60],
+                "aliases": base.aliases,
+                "router_ids_duplicados": base.router_ids_duplicados,
+            }
+        return consultar_equipamento(termo)
+    if modo == "uplinks":
+        return consultar_uplinks(termo)
+    if modo == "pppoe":
+        return consultar_pppoe(termo)
+    if modo == "servicos":
+        return consultar_servicos(termo)
+    if modo == "regra":
+        return consultar_regra(termo)
+
+    base = carregar_topologia()
+    return {
+        "ok": base.disponivel,
+        "data_base": base.data_consolidacao,
+        "asn": base.asn,
+        "totais": {
+            "equipamentos": len(base.equipamentos),
+            "enlaces_ospf": len(base.ospf_links),
+            "capacidades_uplink": len(base.capacidades),
+            "peers_bgp_externos": len(base.bgp_peers),
+            "servicos_pppoe_olt": len(base.pppoe_olts),
+            "regras_correlacao": len(base.regras),
+        },
+        "aliases": base.aliases,
+        "router_ids_duplicados": base.router_ids_duplicados,
+    }
 

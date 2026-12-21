@@ -594,6 +594,6 @@ def test_painel_serve_assets_modulares_sem_google_fonts():
 def test_fachada_ferramentas_noc_alinhada():
     assert ferramentas_noc.RAIZ == Path(__file__).resolve().parent.parent
     declaradas = {t["name"] for t in ferramentas_noc.TOOLS_DECLARATIONS}
-    assert len(declaradas) == 19
+    assert len(declaradas) == 20
     assert set(ferramentas_noc._HANDLERS.keys()) == declaradas
     assert callable(ferramentas_noc.executar_ferramenta)

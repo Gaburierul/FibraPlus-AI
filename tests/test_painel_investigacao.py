@@ -146,7 +146,8 @@ def test_zabbix_pon_summary_infere_total_sem_item_provisionadas():
     assert res["pons_afetadas"][0]["percentual_queda"] == 100.0
 
 
-def test_agente_streaming_function_calling_stateless_preserva_steps():
+def test_agente_streaming_function_calling_stateless_preserva_steps(monkeypatch):
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     assert resolver_modelo("hydrogen")[0] == "gemini-4-hydrogen"
     assert resolver_modelo("neon")[0] == "gemini-4-neon"
     assert resolver_modelo("invalido")[0] == "gemini-4-hydrogen"
@@ -250,6 +251,7 @@ def test_agente_trata_erro_402_com_mensagem_clara():
 def test_painel_fastapi_rotas_e_sse(tmp_path, monkeypatch):
     import server.painel as painel
 
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     monkeypatch.setattr(painel, "store", ChatStore(tmp_path / "painel_test.sqlite3"))
 
     def falso_agente(pergunta, *, historico_mensagens=None, modelo=None, client=None):
@@ -1084,7 +1086,7 @@ def test_system_prompt_estatico_para_prefix_cache_e_schemas_intactos():
 
     nomes = {t["name"] for t in TOOLS_DECLARATIONS}
     assert nomes == set(_HANDLERS) == set(ROTULOS_FERRAMENTAS)
-    assert len(nomes) == 19
+    assert len(nomes) == 20
 
 
 def test_ravicor_cache_erros_sanitizados_e_disjuntor(monkeypatch):

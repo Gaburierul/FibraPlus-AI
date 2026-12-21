@@ -18,6 +18,8 @@ import base64
 import json
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -128,6 +130,18 @@ STATUS_CHAMADO = {
 
 class IXCErro(RuntimeError):
     """Erro operacional ou de configuração no cliente IXC (sem expor segredos/URL)."""
+
+
+_BREAKER_IXC_LOCK = threading.Lock()
+_BREAKER_IXC: dict[str, tuple[int, float]] = {}  # base_url -> (erros_consecutivos, cooldown_until)
+_BREAKER_IXC_THRESHOLD = 3
+_BREAKER_IXC_COOLDOWN_S = 30.0
+
+
+def limpar_estado_ixc() -> None:
+    """Reseta o disjuntor em memória do cliente IXC (útil em testes)."""
+    with _BREAKER_IXC_LOCK:
+        _BREAKER_IXC.clear()
 
 
 # Formato típico do Zabbix: "Cliente: joao-silva -> Esta down : -80"
@@ -355,10 +369,27 @@ class IXCClient:
         headers = dict(self._headers)
         headers["ixcsoft"] = "listar"  # garantia dupla de leitura
 
-        # Disjuntor: após um timeout ou falha de conexão, as próximas consultas desta
-        # instância falham na hora, para que um IXC lento não some vários timeouts seguidos.
+        # Disjuntor de instância e compartilhado por base_url: protege contra IXC fora do ar.
         if self._falha_conexao:
             raise IXCErro(f"IXC indisponível nesta execução ({self._falha_conexao}); consulta ignorada.")
+        agora = time.monotonic()
+        with _BREAKER_IXC_LOCK:
+            erros_seq, ate = _BREAKER_IXC.get(self.base_url, (0, 0.0))
+            if agora < ate:
+                espera = max(1, round(ate - agora))
+                raise IXCErro(
+                    f"IXC temporariamente em pausa ({erros_seq} falhas seguidas); aguarde {espera}s."
+                )
+
+        def _marcar_falha_global() -> None:
+            t_now = time.monotonic()
+            with _BREAKER_IXC_LOCK:
+                n, _ = _BREAKER_IXC.get(self.base_url, (0, 0.0))
+                n += 1
+                _BREAKER_IXC[self.base_url] = (
+                    n,
+                    t_now + _BREAKER_IXC_COOLDOWN_S if n >= _BREAKER_IXC_THRESHOLD else 0.0,
+                )
 
         try:
             resp = self._session.post(
@@ -369,15 +400,23 @@ class IXCClient:
             )
         except requests.Timeout:
             self._falha_conexao = f"timeout de {self.timeout:g}s"
+            _marcar_falha_global()
             raise IXCErro(f"Timeout ({self.timeout:g}s) ao consultar {tabela_limpa} no IXC.") from None
         except requests.RequestException as exc:
             self._falha_conexao = type(exc).__name__
+            _marcar_falha_global()
             raise IXCErro(f"Falha de conexão com o IXC ({type(exc).__name__}).") from None
 
         if resp.status_code in {401, 403}:
             raise IXCErro(f"Autenticação/permissão recusada pelo IXC (HTTP {resp.status_code}).")
+        if resp.status_code >= 500:
+            _marcar_falha_global()
+            raise IXCErro(f"IXC retornou HTTP {resp.status_code} ao consultar {tabela_limpa}.")
         if not resp.ok:
             raise IXCErro(f"IXC retornou HTTP {resp.status_code} ao consultar {tabela_limpa}.")
+
+        with _BREAKER_IXC_LOCK:
+            _BREAKER_IXC.pop(self.base_url, None)
 
         try:
             dados = resp.json()

@@ -37,8 +37,10 @@ class ChatStore:
 
     @contextmanager
     def _conectar(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.caminho, timeout=10)
+        conn = sqlite3.connect(self.caminho, timeout=15)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
             yield conn

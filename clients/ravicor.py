@@ -243,10 +243,55 @@ class RavicorClient:
         sensores = res.get("sensors", [])
         return sensores if isinstance(sensores, list) else []
 
+    def device_get_group(self, group_id: int) -> dict[str, Any]:
+        """Obtém os detalhes de um grupo de dispositivos no Ravicor."""
+        return self._call("dispositivo", "get_group", id=int(group_id))
+
+    def device_get_sensor(self, sensor_id: int) -> dict[str, Any]:
+        """Obtém os detalhes e estado atual de um sensor específico."""
+        return self._call("dispositivo", "get_sensor", id=int(sensor_id))
+
+    def device_sensor_history(
+        self,
+        sensor_id: int,
+        *,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Histórico minuto a minuto de um sensor (latência, jitter, perda de pacotes, status)."""
+        params: dict[str, Any] = {"sensor_id": int(sensor_id)}
+        if start_date and str(start_date).strip():
+            params["start_date"] = str(start_date).strip()
+        if end_date and str(end_date).strip():
+            params["end_date"] = str(end_date).strip()
+        return self._call("dispositivo", "get_sensor_history", **params)
+
+    def device_sensor_history_grafico(
+        self,
+        sensor_id: int,
+        *,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Série agregada para gráfico de um sensor específico no Ravicor."""
+        params: dict[str, Any] = {"sensor_id": int(sensor_id)}
+        if start_date and str(start_date).strip():
+            params["start_date"] = str(start_date).strip()
+        if end_date and str(end_date).strip():
+            params["end_date"] = str(end_date).strip()
+        return self._call("dispositivo", "get_sensor_history_grafico", **params)
+
     def device_topology(self) -> dict[str, Any]:
-        """Obtém a topologia hierárquica de grupos, dispositivos e sensores."""
+        """Obtém a topologia hierárquica de grupos, dispositivos e sensores (cache 30s)."""
+        hit, cached = self._ler_cache("device_topology")
+        if hit:
+            return dict(cached)
         res = self._call("dispositivo", "topology")
-        return res.get("topology", res)
+        dados = res.get("topology", res)
+        if isinstance(dados, dict):
+            self._gravar_cache("device_topology", dados, 30.0)
+            return dict(dados)
+        return dados
 
     def list_concentradoras(self) -> list[dict[str, Any]]:
         """Lista as concentradoras cadastradas no Ravicor (cache 2 min)."""
@@ -304,22 +349,75 @@ class RavicorClient:
             concentradora_id=int(concentradora_id),
         )
 
+    def concentradora_user_traffic(self, username: str, concentradora_id: int) -> dict[str, Any]:
+        """Tráfego atual do usuário PPPoE na concentradora (sob demanda)."""
+        return self._call_get(
+            "concentradora",
+            "get_user_traffic",
+            username=username.strip(),
+            concentradora_id=int(concentradora_id),
+        )
+
+    def concentradora_search(self, query: str) -> dict[str, Any]:
+        """Busca usuários ou concentradoras diretamente no módulo de concentradoras."""
+        q = (query or "").strip()
+        if len(q) < 2:
+            raise ValueError("A busca nas concentradoras exige ao menos 2 caracteres.")
+        return self._call_get("concentradora", "search", query=q)
+
     # ------------------------------------------------------------------
     # Serviços (Downdetector), IP Docs (RBL) e DNS (v7.2 — somente leitura)
     # ------------------------------------------------------------------
 
     def services_list(self) -> dict[str, Any]:
-        """Lista os serviços externos monitorados (downdetector privado) e contagem de alertas."""
-        return self._call("services", "list")
+        """Lista os serviços externos monitorados (downdetector privado) e contagem de alertas (cache 60s)."""
+        hit, cached = self._ler_cache("services_list")
+        if hit:
+            return dict(cached)
+        res = self._call("services", "list")
+        if isinstance(res, dict):
+            self._gravar_cache("services_list", res, 60.0)
+            return dict(res)
+        return res
 
     def services_config(self) -> dict[str, Any]:
-        """Configuração regional/UF do monitoramento de serviços."""
+        """Configuração regional/UF do monitoramento de serviços (cache 2 min)."""
+        hit, cached = self._ler_cache("services_config")
+        if hit:
+            return dict(cached)
         res = self._call("services", "config_get")
+        dados = res.get("data", res)
+        if isinstance(dados, dict):
+            self._gravar_cache("services_config", dados, 120.0)
+            return dict(dados)
+        return dados
+
+    def services_local_get(self, service_id: int) -> dict[str, Any]:
+        """Detalhes de um serviço local customizado no módulo Services."""
+        res = self._call("services", "local_get", id=int(service_id))
         return res.get("data", res)
 
     def ipdocs_list(self) -> dict[str, Any]:
-        """Lista blocos CIDR cadastrados no IP Docs com ocupação e contagem de IPs em RBL."""
-        return self._call("ipdocs", "list")
+        """Lista blocos CIDR cadastrados no IP Docs com ocupação e contagem de IPs em RBL (cache 60s)."""
+        hit, cached = self._ler_cache("ipdocs_list")
+        if hit:
+            return dict(cached)
+        res = self._call("ipdocs", "list")
+        if isinstance(res, dict):
+            self._gravar_cache("ipdocs_list", res, 60.0)
+            return dict(res)
+        return res
+
+    def ipdocs_block_get(self, block_id: int) -> dict[str, Any]:
+        """Detalhes de um bloco CIDR específico no IP Docs."""
+        res = self._call("ipdocs", "block_get", id=int(block_id))
+        return res.get("data", res)
+
+    def ipdocs_groups(self) -> list[dict[str, Any]]:
+        """Lista os grupos de blocos CIDR do IP Docs."""
+        res = self._call("ipdocs", "groups")
+        dados = res.get("data", [])
+        return dados if isinstance(dados, list) else []
 
     def ipdocs_ips(self, bloco_id: int) -> list[dict[str, Any]]:
         """Lista os IPs de um bloco CIDR no IP Docs (inclui flag ``em_rbl``)."""
@@ -333,9 +431,20 @@ class RavicorClient:
         return res.get("data", res)
 
     def dns_recursive(self) -> dict[str, Any]:
-        """Métricas do DNS recursivo (Unbound: QPS, cache hit, latência, blocklists)."""
+        """Métricas do DNS recursivo (Unbound: QPS, cache hit, latência, blocklists; cache 30s)."""
+        hit, cached = self._ler_cache("dns_recursive")
+        if hit:
+            return dict(cached)
         res = self._call("dns", "recursive")
-        return res.get("recursive", res)
+        dados = res.get("recursive", res)
+        if isinstance(dados, dict):
+            self._gravar_cache("dns_recursive", dados, 30.0)
+            return dict(dados)
+        return dados
+
+    def dns_config(self) -> dict[str, Any]:
+        """Configuração somente leitura do módulo DNS no Ravicor."""
+        return self._call("dns", "config_get")
 
     def dns_authoritative(self) -> dict[str, Any]:
         """Domínios e registros do DNS autoritativo no Ravicor."""
@@ -520,12 +629,52 @@ class RavicorClient:
         prefs = data.get("prefixes", []) if isinstance(data, dict) else []
         return prefs if isinstance(prefs, list) else []
 
+    def flow_event(self, event_id: int) -> dict[str, Any]:
+        """Detalhes completos de um evento DDoS específico no Flow."""
+        res = self._call("flow", "event", id=int(event_id))
+        data = res.get("data", res)
+        return data if isinstance(data, dict) else {}
+
+    def flow_detections(self) -> list[dict[str, Any]]:
+        """Lista perfis/regras de detecção Anti-DDoS configuradas no Flow."""
+        res = self._call("flow", "detections")
+        data = res.get("data", res)
+        dets = data.get("detections", []) if isinstance(data, dict) else []
+        return dets if isinstance(dets, list) else []
+
+    def flow_maintenance(self) -> list[dict[str, Any]]:
+        """Lista janelas de manutenção/silenciamento do Flow Anti-DDoS."""
+        res = self._call("flow", "maintenance")
+        data = res.get("data", res)
+        man = data.get("maintenance", []) if isinstance(data, dict) else []
+        return man if isinstance(man, list) else []
+
+    def flow_whitelist(self) -> list[dict[str, Any]]:
+        """Lista IPs/prefixos na whitelist do Flow Anti-DDoS."""
+        res = self._call("flow", "whitelist")
+        data = res.get("data", res)
+        wl = data.get("whitelist", []) if isinstance(data, dict) else []
+        return wl if isinstance(wl, list) else []
+
+    def flow_interfaces(self) -> list[dict[str, Any]]:
+        """Lista interfaces de exporters monitoradas no Flow (cache 2 min)."""
+        hit, cached = self._ler_cache("flow_interfaces")
+        if hit:
+            return list(cached)
+        res = self._call("flow", "interfaces")
+        data = res.get("data", res)
+        itfs = data.get("interfaces", []) if isinstance(data, dict) else []
+        if isinstance(itfs, list):
+            self._gravar_cache("flow_interfaces", itfs, 120.0)
+            return list(itfs)
+        return []
+
     # ------------------------------------------------------------------
     # Busca unificada
     # ------------------------------------------------------------------
 
     def search_devices(self, termo: str, limite: int = 30) -> list[dict[str, Any]]:
-        """Busca unificada por nome ou IP entre concentradoras, OLTs e dispositivos."""
+        """Busca unificada por nome ou IP entre concentradoras, OLTs e dispositivos (cobrindo subgrupos)."""
         alvo = (termo or "").strip().lower()
         encontrados: list[dict[str, Any]] = []
 
@@ -560,6 +709,28 @@ class RavicorClient:
                     "fabricante": olt.get("brand") or olt.get("fabricante") or olt.get("vendor"),
                     "ultima_sincronizacao": olt.get("sync_date"),
                 })
+
+        # Usa busca nativa server-side (cobre todos os 65+ grupos em 1 chamada) quando há termo >= 2 chars
+        if len(alvo) >= 2:
+            try:
+                busca = self.device_search(termo.strip())
+                res = busca.get("results") if isinstance(busca, dict) else {}
+                for d in (res.get("devices") or []):
+                    if not isinstance(d, dict):
+                        continue
+                    encontrados.append({
+                        "tipo": "dispositivo",
+                        "id": d.get("id"),
+                        "nome": d.get("name") or d.get("nome"),
+                        "ip": d.get("ip"),
+                        "grupo": d.get("group_name") or d.get("equipment") or "",
+                        "status": d.get("status"),
+                    })
+                    if len(encontrados) >= limite:
+                        return encontrados[:limite]
+                return encontrados[:limite]
+            except RavicorErro:
+                pass
 
         for g in self.list_device_groups():
             if not isinstance(g, dict):

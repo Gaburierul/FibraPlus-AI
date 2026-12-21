@@ -63,7 +63,11 @@ def obter_cotacao_usd_brl() -> float:
 
 
 def _tabela_modelo(modelo: str) -> dict[str, float]:
+    from noc.llm_provider import eh_modelo_nvidia
+
     chave = (modelo or "").strip().lower().removeprefix("models/")
+    if eh_modelo_nvidia(chave):
+        return {"in": 0.0, "out": 0.0, "cache": 0.0}
     if chave in PRECOS_USD_POR_1M:
         return PRECOS_USD_POR_1M[chave]
     for conhecido, precos in PRECOS_USD_POR_1M.items():
@@ -374,13 +378,16 @@ def resumo_consumo(
     })
     por_dia: dict[str, dict[str, Any]] = {}
 
+    from noc.llm_provider import eh_modelo_nvidia
+
     for ev in eventos:
         dt: datetime = ev["dt"]
         fonte: str = ev["fonte"]
         modelo: str = ev["modelo"]
         tok: dict[str, Any] = ev["tokens"]
+        eh_nvidia = eh_modelo_nvidia(modelo)
         custo = calcular_custo_tokens(modelo, tok, usd_brl=cotacao)
-        gratis_ev = (fonte == "webhook" and wh_free)
+        gratis_ev = (fonte == "webhook" and wh_free and not eh_nvidia)
 
         _somar_bucket(b_total, fonte, tok, custo, webhook_gratis=wh_free)
         if dt.date() == hoje_data:
@@ -392,7 +399,12 @@ def resumo_consumo(
             chave_mod = f"{modelo} (Webhook Free Tier)" if gratis_ev else modelo
             m = por_modelo[chave_mod]
             m["modelo"] = chave_mod
-            m["regime"] = "Free Tier (R$ 0,00)" if gratis_ev else "Paid Tier"
+            if eh_nvidia:
+                m["regime"] = "NVIDIA NIM (R$ 0,00)"
+            elif gratis_ev:
+                m["regime"] = "Free Tier (R$ 0,00)"
+            else:
+                m["regime"] = "Paid Tier"
             m["chamadas_30d"] += 1
             m["tokens_30d"] += int(tok.get("total_tokens") or 0)
             if gratis_ev:

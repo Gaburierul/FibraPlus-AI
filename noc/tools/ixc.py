@@ -46,6 +46,12 @@ def _tool_ixc_clientes_fibra(args: dict[str, Any]) -> dict[str, Any]:
     serial_ou_mac = str(args.get("serial_ou_mac") or "").strip() or None
     limite = max(1, min(int(args.get("limite", 30)), 80))
 
+    if not (ponid or bairro or id_transmissor or serial_ou_mac):
+        return {
+            "ok": False,
+            "erro": "Informe ao menos 'ponid', 'bairro', 'id_transmissor' ou 'serial_ou_mac'.",
+        }
+
     with IXCClient() as ixc:
         if serial_ou_mac:
             registros = ixc.buscar_fibra(serial_ou_mac=serial_ou_mac, rp=limite)

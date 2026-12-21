@@ -24,6 +24,7 @@ ROTULOS_FERRAMENTAS: dict[str, str] = {
     "smartolt_onu": "Consultando ONU específica e histórico no SmartOLT",
     "noc_diagnosticar_cliente": "Executando diagnóstico unificado do cliente (IXC + SmartOLT + BRAS)",
     "noc_saude_e_logs": "Verificando saúde do NOC e logs recentes do webhook",
+    "noc_consultar_topologia": "Consultando base topológica VIAMS/FibraPlus",
 }
 
 
@@ -222,12 +223,13 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "ravicor_flow",
-        "description": "Flow & Anti-DDoS Ravicor: Gbps, anomalias, eventos DDoS, mitigações, ao vivo, top ASNs e BGP.",
+        "description": "Flow & Anti-DDoS Ravicor (seletivo sob demanda): Gbps, anomalias, eventos DDoS, detalhe_evento, mitigações, ao vivo, top ASNs, BGP, exporters e saúde do coletor.",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {"type": "string", "enum": ["resumo", "anomalias", "eventos", "ao_vivo", "top", "bgp", "exporters"]},
+                "modo": {"type": "string", "enum": ["resumo", "anomalias", "eventos", "detalhe_evento", "ao_vivo", "top", "bgp", "exporters", "saude"]},
                 "somente_ativos": {"type": "boolean", "description": "Padrão true em anomalias."},
+                "event_id": {"type": "integer", "description": "ID do evento para modo='detalhe_evento'."},
                 "termo": {"type": "string", "description": "Exporter, interface, vetor, ASN ou IP."},
                 "limite": {"type": "integer", "description": "Padrão 20, máx 60."},
             },
@@ -236,13 +238,14 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "ravicor_concentradoras",
-        "description": "BRAS/PPPoE no Ravicor: estatísticas, usuário (ping/jitter/packet_loss/histórico) e offline.",
+        "description": "BRAS/PPPoE no Ravicor: estatísticas, usuário (ping/jitter/packet_loss/histórico e tráfego opcional) e offline.",
         "parameters": {
             "type": "object",
             "properties": {
                 "modo": {"type": "string", "enum": ["resumo", "usuario", "offline"]},
                 "username": {"type": "string", "description": "Login PPPoE para modo='usuario'."},
                 "concentradora": {"type": "string", "description": "Nome parcial ou ID."},
+                "incluir_trafego": {"type": "boolean", "description": "Em usuario, busca tráfego atual sob demanda (padrão false)."},
                 "termo": {"type": "string", "description": "Filtro em offline (user/IP/VLAN)."},
                 "limite": {"type": "integer", "description": "Padrão 25, máx 60."},
             },
@@ -251,12 +254,16 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "ravicor_infra_servicos",
-        "description": "Ravicor: alertas/sensores, dispositivo, topologia, IP Docs/RBL, DNS (Unbound/autoritativo) e serviços.",
+        "description": "Ravicor (seletivo sob demanda): sites_externos (YouTube/Google/WhatsApp/Instagram/Facebook/UOL, rotas VIVO/PTT SP4/ALT/CDN e DNS 1.1.1.1/8.8.8.8 + Downdetector), historico_sensor (latência/jitter/perda), alertas, dispositivo, topologia, ipdocs_rbl, dns e servicos.",
         "parameters": {
             "type": "object",
             "properties": {
-                "modo": {"type": "string", "enum": ["alertas", "dispositivo", "topologia", "ipdocs_rbl", "dns", "servicos"]},
-                "termo": {"type": "string"},
+                "modo": {"type": "string", "enum": ["sites_externos", "historico_sensor", "alertas", "dispositivo", "topologia", "ipdocs_rbl", "dns", "servicos"]},
+                "termo": {"type": "string", "description": "Site/serviço/rota (ex.: YOUTUBE, WHATSAPP, VIVO), domínio ou dispositivo."},
+                "sensor_id": {"type": "integer", "description": "ID do sensor para modo='historico_sensor'."},
+                "horas": {"type": "integer", "description": "Janela em horas para historico_sensor (padrão 4, máx 24)."},
+                "data_inicio": {"type": "string", "description": "YYYY-MM-DD opcional em historico_sensor."},
+                "data_fim": {"type": "string", "description": "YYYY-MM-DD opcional em historico_sensor."},
                 "ip": {"type": "string", "description": "IP público para ipdocs_rbl."},
                 "somente_rbl": {"type": "boolean", "description": "Padrão true em ipdocs_rbl."},
                 "device_id": {"type": "integer"},
@@ -337,6 +344,18 @@ TOOLS_DECLARATIONS: list[dict[str, Any]] = [
             "properties": {
                 "ultimos_envios": {"type": "integer", "description": "Padrão 10, máx 30."},
                 "testar_apis": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "noc_consultar_topologia",
+        "description": "Consulta local (0 chamadas externas) à base topológica VIAMS/FibraPlus (ASN 61622): equipamento (OSPF/aliases/router-id), uplinks (capacidades BGP/grupos C01..C31/C06-SP4/TR-*), pppoe (PE/porta/S-VLAN/C-VLAN/PW/BNGs), servicos (RUI/A10/Proxmox/Zabbix/Casa) e regra (R01–R15).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {"type": "string", "enum": ["equipamento", "uplinks", "pppoe", "servicos", "regra", "resumo"]},
+                "termo": {"type": "string", "description": "Hostname, alias, IP, VLAN/PW, operadora/grupo (ex.: C06-SP4), cidade ou código R01–R15."},
             },
         },
     },

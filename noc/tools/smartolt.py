@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from noc.parser import normalizar
@@ -54,21 +55,28 @@ def obter_resumo_smartolt_para_host(
         if not olt_obj or olt_obj.get("id") is None:
             return None
         oid = str(olt_obj["id"])
-        up_info: dict[str, Any] = {}
-        try:
-            for u in (so.obter_olts_uptime_e_temperatura().get("olts") or []):
-                if str(u.get("olt_id") or "") == oid:
-                    up_info = u
-                    break
-        except Exception:  # noqa: BLE001
-            up_info = {}
-        outages_olt: list[dict[str, Any]] = []
-        try:
-            out_raw = so.obter_outages_pon()
-            ach = _achatar_outages_smartolt(out_raw, limite=30)
-            outages_olt = [p for p in ach.get("pons") or [] if str(p.get("olt_id") or "") == oid]
-        except Exception:  # noqa: BLE001
-            outages_olt = []
+        def _ler_uptime() -> dict[str, Any]:
+            try:
+                for u in (so.obter_olts_uptime_e_temperatura().get("olts") or []):
+                    if str(u.get("olt_id") or "") == oid:
+                        return u
+            except Exception:  # noqa: BLE001
+                return {}
+            return {}
+
+        def _ler_outages() -> list[dict[str, Any]]:
+            try:
+                out_raw = so.obter_outages_pon()
+                ach = _achatar_outages_smartolt(out_raw, limite=30)
+                return [p for p in ach.get("pons") or [] if str(p.get("olt_id") or "") == oid]
+            except Exception:  # noqa: BLE001
+                return []
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_up = pool.submit(_ler_uptime)
+            fut_out = pool.submit(_ler_outages)
+            up_info = fut_up.result()
+            outages_olt = fut_out.result()
         return {
             "olt_id": oid,
             "olt_name": olt_obj.get("name"),
@@ -195,9 +203,13 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
             return {"ok": True, "modo": "outages", **res, "meta": bruto.get("meta"), "cota": so.telemetria()}
 
         if modo == "resumo":
-            olts_cat = so.listar_olts()
-            up_res = so.obter_olts_uptime_e_temperatura()
-            out_res = so.obter_outages_pon()
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                f_olts = pool.submit(so.listar_olts)
+                f_up = pool.submit(so.obter_olts_uptime_e_temperatura)
+                f_out = pool.submit(so.obter_outages_pon)
+                olts_cat = f_olts.result()
+                up_res = f_up.result()
+                out_res = f_out.result()
             mapa_up = {str(u.get("olt_id")): u for u in (up_res.get("olts") or []) if u.get("olt_id") is not None}
             filtro_norm = normalizar(olt_alvo)
             olts_out: list[dict[str, Any]] = []

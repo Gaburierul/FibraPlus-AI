@@ -12,10 +12,12 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sqlite3
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -52,8 +54,10 @@ class EstadoPoller:
 
     def __init__(self, caminho: Path, lookback_min: int):
         caminho.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(caminho, timeout=10)
+        self.db = sqlite3.connect(caminho, timeout=15)
+        self.db.execute("PRAGMA busy_timeout=10000")
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.execute("CREATE TABLE IF NOT EXISTS estado (chave TEXT PRIMARY KEY, valor TEXT NOT NULL)")
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS problemas_abertos (
@@ -216,14 +220,27 @@ def validar_config(url: str, token: str) -> None:
         raise ValueError("ZABBIX_WEBHOOK_TOKEN ausente no .env")
 
 
-def confirmar_modo_teste(url: str, permitir_real: bool) -> None:
+def confirmar_modo_teste(url: str, permitir_real: bool, *, aguardar_s: float = 0.0) -> None:
     health_url = url.rsplit("/zabbix/webhook", 1)[0].rstrip("/") + "/health"
-    try:
-        resposta = requests.get(health_url, timeout=5)
-        resposta.raise_for_status()
-        health = resposta.json()
-    except (requests.RequestException, ValueError) as exc:
-        raise RuntimeError(f"Webhook indisponível ou resposta inválida ({type(exc).__name__})") from None
+    prazo = time.monotonic() + max(0.0, aguardar_s)
+    tentativa = 0
+    while True:
+        tentativa += 1
+        try:
+            resposta = requests.get(health_url, timeout=5)
+            resposta.raise_for_status()
+            health = resposta.json()
+            break
+        except (requests.RequestException, ValueError) as exc:
+            restante = prazo - time.monotonic()
+            if restante <= 0:
+                raise RuntimeError(f"Webhook indisponível ou resposta inválida ({type(exc).__name__})") from None
+            espera = min(3.0, restante)
+            LOG.warning(
+                "Aguardando webhook ficar disponível (%s, tentativa %d; tentando novamente em %.0fs)...",
+                type(exc).__name__, tentativa, espera,
+            )
+            time.sleep(espera)
     if not isinstance(health, dict) or health.get("status") != "ok":
         raise RuntimeError("Webhook não confirmou estado saudável")
     if health.get("modo_teste") is not True and not permitir_real:
@@ -346,12 +363,24 @@ def main() -> int:
     parser.add_argument("--severidade-minima", type=int, default=_inteiro_env(
         "NOC_ZABBIX_SEVERIDADE_MINIMA", 2, 0, 5))
     parser.add_argument("--limite", type=int, default=500, help="eventos por consulta (1 a 10000)")
+    parser.add_argument("--aguardar-webhook", type=int, default=30,
+                        help="segundos aguardando o webhook subir no boot do servidor (0 a 300)")
     parser.add_argument("--estado", type=Path, default=RAIZ / "logs" / "zabbix_poller.sqlite3",
                         help="arquivo SQLite do cursor e problemas abertos")
     args = parser.parse_args()
 
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    pasta_logs = RAIZ / "logs"
+    pasta_logs.mkdir(exist_ok=True)
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            RotatingFileHandler(
+                pasta_logs / "poller_zabbix.log", maxBytes=5_000_000, backupCount=5, encoding="utf-8"
+            ),
+        ],
+    )
     if not 5 <= args.intervalo <= 3600:
         parser.error("--intervalo deve estar entre 5 e 3600")
     if not 0 <= args.lookback <= 1440:
@@ -360,11 +389,22 @@ def main() -> int:
         parser.error("--severidade-minima deve estar entre 0 e 5")
     if not 1 <= args.limite <= 10000:
         parser.error("--limite deve estar entre 1 e 10000")
+    if not 0 <= args.aguardar_webhook <= 300:
+        parser.error("--aguardar-webhook deve estar entre 0 e 300")
+
+    encerrar = {"parar": False}
+
+    def _tratar_sigterm(_sig: int, _frame: Any) -> None:
+        LOG.info("Sinal de encerramento recebido; finalizando poller com segurança...")
+        encerrar["parar"] = True
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _tratar_sigterm)
 
     token = os.getenv("ZABBIX_WEBHOOK_TOKEN", "").strip()
     try:
         validar_config(args.url, token)
-        confirmar_modo_teste(args.url, args.permitir_envio_real)
+        confirmar_modo_teste(args.url, args.permitir_envio_real, aguardar_s=float(args.aguardar_webhook))
         client = ZabbixClient()
     except Exception as exc:
         LOG.error("Configuração/conectividade inicial inválida: %s", exc)
@@ -378,10 +418,11 @@ def main() -> int:
     http_session = requests.Session()
     filtros_mgr = GerenciadorFiltrosAlertas()
     sev_anterior: int | None = None
+    falhas_consecutivas = 0
     LOG.info("Polling iniciado | intervalo=%ss | severidade mínima base=%s | cursor=%s",
              args.intervalo, args.severidade_minima, estado.obter("ultimo_eventid") or "backfill")
     try:
-        while True:
+        while not encerrar["parar"]:
             try:
                 sev_efetiva = args.severidade_minima
                 if filtros_mgr.caminho.exists():
@@ -397,6 +438,7 @@ def main() -> int:
                     client, estado, args.url, token, args.limite, sev_efetiva,
                     http_session=http_session,
                 )
+                falhas_consecutivas = 0
                 LOG.info("Consulta concluída | encaminhados=%d | ignorados=%d",
                          enviados, ignorados)
                 if (time.monotonic() - ultima_limpeza_ts) >= 86_400:
@@ -408,13 +450,32 @@ def main() -> int:
                     if pagina_cheia:
                         LOG.warning("Página cheia; execute novamente para continuar o backlog")
                     return 0
-                time.sleep(1 if pagina_cheia else args.intervalo)
+                espera = 1 if pagina_cheia else args.intervalo
+                for _ in range(espera):
+                    if encerrar["parar"]:
+                        break
+                    time.sleep(1)
             except Exception as exc:
-                LOG.error("Falha na consulta/entrega; cursor preservado no último evento confirmado (%s)",
-                          type(exc).__name__)
+                falhas_consecutivas += 1
+                LOG.error(
+                    "Falha na consulta/entrega (%d seguida(s)); cursor preservado no último evento confirmado (%s: %s)",
+                    falhas_consecutivas, type(exc).__name__, str(exc)[:180],
+                )
+                if falhas_consecutivas >= 3:
+                    # Renova sessões HTTP para descartar sockets presos após reinício de servidor/rede
+                    try:
+                        http_session.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    http_session = requests.Session()
                 if args.uma_vez:
                     return 1
-                time.sleep(min(args.intervalo, 60))
+                pausa = min(args.intervalo, 60)
+                for _ in range(pausa):
+                    if encerrar["parar"]:
+                        break
+                    time.sleep(1)
+        return 0
     except KeyboardInterrupt:
         LOG.info("Polling interrompido pelo operador")
         return 0

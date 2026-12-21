@@ -13,8 +13,17 @@
 
   function nomeModeloCurto(id) {
     if (!id) return "Hydrogen";
-    if (id.includes("neon")) return "Neon";
-    if (id.includes("hydrogen")) return "Hydrogen";
+    const low = String(id).toLowerCase();
+    if (low.includes("neon")) return "Neon";
+    if (low.includes("hydrogen")) return "Hydrogen";
+    if (low.includes("nemotron") && low.includes("lightning")) return "Nemotron Lightning";
+    if (low.includes("nemotron") && low.includes("reasoning")) return "Nemotron Reasoning";
+    if (low.includes("nemotron") && low.includes("super")) return "Nemotron Super";
+    if (low.includes("nemotron")) return "Nemotron";
+    if (low.includes("llama-3.3-70b")) return "Llama 3.3 70B";
+    if (low.includes("deepseek")) return "DeepSeek";
+    if (low.includes("qwen")) return "Qwen";
+    if (String(id).includes("/")) return String(id).split("/").pop();
     return id;
   }
 

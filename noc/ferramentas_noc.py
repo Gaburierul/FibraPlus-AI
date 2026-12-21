@@ -29,7 +29,11 @@ from noc.tools.smartolt import (
     _tool_smartolt_onu,
     obter_resumo_smartolt_para_host,
 )
-from noc.tools.unificado import _tool_noc_diagnosticar_cliente, _tool_noc_saude_e_logs
+from noc.tools.unificado import (
+    _tool_noc_consultar_topologia,
+    _tool_noc_diagnosticar_cliente,
+    _tool_noc_saude_e_logs,
+)
 from noc.tools.zabbix import (
     _buscar_ips_host_zabbix_cache,
     _filtrar_eventos_inteligente,
@@ -80,6 +84,7 @@ _HANDLERS = {
     "smartolt_onu": _tool_smartolt_onu,
     "noc_diagnosticar_cliente": _tool_noc_diagnosticar_cliente,
     "noc_saude_e_logs": _tool_noc_saude_e_logs,
+    "noc_consultar_topologia": _tool_noc_consultar_topologia,
 }
 
 
@@ -163,6 +168,10 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
             return "Ranking Top tráfego/ASNs no Flow"
         if m == "bgp":
             return f"{len(dados.get('route_peers') or [])} peers BGP no Flow"
+        if m == "saude":
+            return f"Coletor Flow {'online' if dados.get('coletor_online') else 'offline'} · {dados.get('flows_por_seg', 0)} flows/s · {dados.get('deteccoes_ativas', 0)} detecções ativas"
+        if m == "detalhe_evento":
+            return f"Detalhes do evento DDoS #{dados.get('event_id', '?')}"
         if m == "exporters":
             return f"{dados.get('total', 0)} exporters sFlow/NetFlow"
         return (
@@ -182,6 +191,12 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
         )
     if nome == "ravicor_infra_servicos":
         m = dados.get("modo")
+        if m == "sites_externos":
+            return f"{dados.get('total_sondas', 0)} sondas externas · {dados.get('total_com_falha', 0)} com falha"
+        if m == "historico_sensor":
+            lat = (dados.get("latencia_ms") or {}).get("media")
+            alvo = (dados.get("alvo") or {}).get("dispositivo") or f"sensor {dados.get('sensor_id', '?')}"
+            return f"Histórico {alvo}: {dados.get('total_amostras', 0)} amostras" + (f" (média {lat} ms)" if lat is not None else "")
         if m == "dispositivo":
             return f"{dados.get('total_dispositivos', 1)} dispositivo(s) detalhado(s) no Ravicor"
         if m == "topologia":
@@ -234,5 +249,12 @@ def _resumir_execucao(nome: str, dados: dict[str, Any]) -> str:
         return f"[{fontes}] {st_ixc}{extra_so} — {dados.get('termo', '?')}"
     if nome == "noc_saude_e_logs":
         return f"{len(dados.get('envios_recentes') or [])} lotes recentes do webhook"
+    if nome == "noc_consultar_topologia":
+        if dados.get("equipamento"):
+            eq = dados["equipamento"]
+            return f"{eq.get('nome', '?')} ({eq.get('papel', '?')}, {len(dados.get('ospf_saida') or [])} OSPF)"
+        if dados.get("regra"):
+            return f"{dados['regra'].get('codigo', '?')} — {dados['regra'].get('titulo', '')[:60]}"
+        return f"Base {dados.get('data_base', 'VIAMS')} consultada"
     return "Consulta concluída"
 

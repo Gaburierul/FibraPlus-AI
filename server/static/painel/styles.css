@@ -1,9 +1,8 @@
 /* ==========================================================================
    FibraPlus NOC — Painel de Investigação
-   Identidade visual alinhada à ZAZ Soluções (zazsolucoes.com.br):
-   - Tipografia: Space Grotesk (títulos) + Inter (UI) + ui-monospace (técnico)
-   - Tema Claro: #f7f9fc / #ffffff / #0e192f / #0b65da
-   - Tema Escuro: #0a1428 (navy-deep) / #101d36 / #eef3fa / #2f81f7
+   - Tipografia: system-ui / Inter (UI) + ui-monospace (técnico)
+   - Modos: Claro / Escuro + 6 paletas de cores acessíveis (Azul, Verde,
+     Vermelho, Âmbar, Índigo e Grafite)
    ========================================================================== */
 
 :root,
@@ -22,6 +21,7 @@
   --primary-hover: #0952b3;
   --primary-fg: #ffffff;
   --primary-soft: rgba(11, 101, 218, 0.09);
+  --primary-border: rgba(11, 101, 218, 0.28);
   --navy: #0a1428;
   --cyan: #06a8f9;
   --ok: #15803d;
@@ -55,6 +55,7 @@
   --primary-hover: #4b94fa;
   --primary-fg: #ffffff;
   --primary-soft: rgba(47, 129, 247, 0.15);
+  --primary-border: rgba(47, 129, 247, 0.36);
   --navy: #070e1c;
   --cyan: #06bcf9;
   --ok: #34d399;
@@ -66,6 +67,191 @@
   --code-bg: #0b1529;
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+/* Paletas de cor — Verde (Esmeralda) */
+[data-theme="light"][data-palette="verde"] {
+  --bg: #f4faf7;
+  --surface-subtle: #eaf4ef;
+  --surface-hover: #ddf0e7;
+  --border: #cde0d6;
+  --border-strong: #b2cfbf;
+  --primary: #047857;
+  --primary-hover: #065f46;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(4, 120, 87, 0.1);
+  --primary-border: rgba(4, 120, 87, 0.3);
+  --navy: #06281e;
+  --cyan: #34d399;
+}
+
+[data-theme="dark"][data-palette="verde"] {
+  --bg: #071915;
+  --surface: #0d2620;
+  --surface-subtle: #13332b;
+  --surface-hover: #1a4439;
+  --sidebar-bg: #091f1a;
+  --border: #1b4238;
+  --border-strong: #295c4e;
+  --text: #ecf7f3;
+  --text-secondary: #c0dbd1;
+  --text-muted: #86afa0;
+  --primary: #10b981;
+  --primary-hover: #34d399;
+  --primary-fg: #031c15;
+  --primary-soft: rgba(16, 185, 129, 0.16);
+  --primary-border: rgba(16, 185, 129, 0.38);
+  --navy: #04120e;
+  --cyan: #34d399;
+  --code-bg: #081d18;
+}
+
+/* Paletas de cor — Vermelho (Carmesim) */
+[data-theme="light"][data-palette="vermelho"] {
+  --bg: #fdf6f7;
+  --surface-subtle: #f8ebed;
+  --surface-hover: #f3dce0;
+  --border: #e5cfd3;
+  --border-strong: #d4b2b9;
+  --primary: #be123c;
+  --primary-hover: #9f1239;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(190, 18, 60, 0.09);
+  --primary-border: rgba(190, 18, 60, 0.3);
+  --navy: #2a0a14;
+  --cyan: #fb7185;
+}
+
+[data-theme="dark"][data-palette="vermelho"] {
+  --bg: #180b10;
+  --surface: #231118;
+  --surface-subtle: #2e1720;
+  --surface-hover: #3c1e2a;
+  --sidebar-bg: #1d0e14;
+  --border: #43222f;
+  --border-strong: #5d3042;
+  --text: #faf0f2;
+  --text-secondary: #dfc4cb;
+  --text-muted: #b38c97;
+  --primary: #e11d48;
+  --primary-hover: #f43f5e;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(225, 29, 72, 0.18);
+  --primary-border: rgba(244, 63, 94, 0.42);
+  --navy: #12070b;
+  --cyan: #fb7185;
+  --code-bg: #1a0c11;
+}
+
+/* Paletas de cor — Âmbar (Laranja NOC) */
+[data-theme="light"][data-palette="ambar"] {
+  --bg: #fcf8f3;
+  --surface-subtle: #f6ede4;
+  --surface-hover: #efe1d2;
+  --border: #e3d3c2;
+  --border-strong: #cfb89f;
+  --primary: #c2410c;
+  --primary-hover: #9a3412;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(194, 65, 12, 0.1);
+  --primary-border: rgba(194, 65, 12, 0.3);
+  --navy: #261206;
+  --cyan: #fbbf24;
+}
+
+[data-theme="dark"][data-palette="ambar"] {
+  --bg: #17100a;
+  --surface: #221810;
+  --surface-subtle: #2d2015;
+  --surface-hover: #3b2a1c;
+  --sidebar-bg: #1c130c;
+  --border: #422e1f;
+  --border-strong: #5c402b;
+  --text: #faf3ec;
+  --text-secondary: #dfd0c0;
+  --text-muted: #b09b87;
+  --primary: #ea580c;
+  --primary-hover: #f97316;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(234, 88, 12, 0.18);
+  --primary-border: rgba(249, 115, 22, 0.42);
+  --navy: #110b06;
+  --cyan: #fbbf24;
+  --code-bg: #19110b;
+}
+
+/* Paletas de cor — Índigo (Roxo) */
+[data-theme="light"][data-palette="roxo"] {
+  --bg: #f8f6fc;
+  --surface-subtle: #f0ebf8;
+  --surface-hover: #e5dcf5;
+  --border: #d9cee9;
+  --border-strong: #c2b1dd;
+  --primary: #6d28d9;
+  --primary-hover: #5b21b6;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(109, 40, 217, 0.09);
+  --primary-border: rgba(109, 40, 217, 0.3);
+  --navy: #190d2e;
+  --cyan: #a78bfa;
+}
+
+[data-theme="dark"][data-palette="roxo"] {
+  --bg: #110c1e;
+  --surface: #1a132c;
+  --surface-subtle: #231a3a;
+  --surface-hover: #2e234c;
+  --sidebar-bg: #150f24;
+  --border: #332752;
+  --border-strong: #483870;
+  --text: #f3effa;
+  --text-secondary: #cfc5e3;
+  --text-muted: #9d90ba;
+  --primary: #8b5cf6;
+  --primary-hover: #a78bfa;
+  --primary-fg: #0d0818;
+  --primary-soft: rgba(139, 92, 246, 0.18);
+  --primary-border: rgba(167, 139, 250, 0.4);
+  --navy: #0b0714;
+  --cyan: #c4b5fd;
+  --code-bg: #130e21;
+}
+
+/* Paletas de cor — Grafite (Neutro) */
+[data-theme="light"][data-palette="grafite"] {
+  --bg: #f6f7f9;
+  --surface-subtle: #eceef2;
+  --surface-hover: #e1e4ea;
+  --border: #d4d8e0;
+  --border-strong: #b8bfcb;
+  --primary: #334155;
+  --primary-hover: #1e293b;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(51, 65, 85, 0.09);
+  --primary-border: rgba(51, 65, 85, 0.3);
+  --navy: #111827;
+  --cyan: #38bdf8;
+}
+
+[data-theme="dark"][data-palette="grafite"] {
+  --bg: #0f1217;
+  --surface: #171b22;
+  --surface-subtle: #1f252e;
+  --surface-hover: #29313d;
+  --sidebar-bg: #13171d;
+  --border: #2a323e;
+  --border-strong: #3d4859;
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --primary: #94a3b8;
+  --primary-hover: #cbd5e1;
+  --primary-fg: #0b0f14;
+  --primary-soft: rgba(148, 163, 184, 0.16);
+  --primary-border: rgba(148, 163, 184, 0.36);
+  --navy: #090b0f;
+  --cyan: #38bdf8;
+  --code-bg: #12161c;
 }
 
 *,
@@ -260,6 +446,40 @@ body {
   text-transform: none;
 }
 
+.quick-service-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 3px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 8px;
+}
+
+.quick-tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.quick-tab-btn:hover {
+  color: var(--text);
+}
+
+.quick-tab-btn.active {
+  background: var(--surface);
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
+}
+
 .quick-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -374,7 +594,7 @@ body {
 
 .conv-item.active {
   background: var(--primary-soft);
-  border-color: rgba(11, 101, 218, 0.25);
+  border-color: var(--primary-border);
 }
 
 .conv-info {
@@ -569,29 +789,30 @@ body {
   flex-shrink: 0;
 }
 
-/* Seletor Hydrogen / Neon */
+/* Seletor de modelos e Paleta de cores */
 .model-switch {
   display: inline-flex;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 3px;
-  gap: 3px;
+  gap: 2px;
 }
 
 .model-opt {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
+  gap: 5px;
+  padding: 5px 9px;
   border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -609,6 +830,72 @@ body {
   background: var(--surface);
   color: var(--primary);
   box-shadow: var(--shadow-sm);
+}
+
+.palette-wrap {
+  position: relative;
+}
+
+.palette-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 168px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  padding: 6px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.palette-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 4px 8px 5px;
+}
+
+.palette-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.palette-option:hover {
+  background: var(--surface-subtle);
+}
+
+.palette-option.active {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.palette-swatch {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
 }
 
 [data-theme="light"] .icon-sun,
@@ -1512,6 +1799,16 @@ table.noc-table td.mono {
   inset: 0;
   background: rgba(10, 20, 40, 0.5);
   z-index: 25;
+}
+
+@media (max-width: 1260px) {
+  .status-pills {
+    display: none;
+  }
+  .model-opt {
+    padding: 5px 7px;
+    font-size: 11.5px;
+  }
 }
 
 @media (max-width: 860px) {

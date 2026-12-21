@@ -15,7 +15,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -80,8 +80,10 @@ class AlertStore:
 
     @contextmanager
     def _conectar(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.caminho, timeout=10)
+        conn = sqlite3.connect(self.caminho, timeout=15)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         try:
             yield conn
             conn.commit()
@@ -593,3 +595,31 @@ class AlertStore:
                     cont[st] = qtd
                 cont["TOTAL"] += qtd
             return cont
+
+    def manutencao_periodica(
+        self,
+        *,
+        retencao_envios_dias: int = 90,
+        retencao_incidentes_dias: int = 180,
+    ) -> dict[str, int]:
+        """Remove envios antigos e incidentes já resolvidos antigos (nunca apaga ativos) e compacta WAL."""
+        agora = datetime.now(FUSO)
+        corte_envios = (agora - timedelta(days=max(7, retencao_envios_dias))).isoformat(timespec="seconds")
+        corte_inc = (agora - timedelta(days=max(14, retencao_incidentes_dias))).isoformat(timespec="seconds")
+        with self._lock, self._conectar() as conn:
+            cur_env = conn.execute(
+                "DELETE FROM alertas_envios WHERE enviado_em < ?",
+                (corte_envios,),
+            )
+            cur_inc = conn.execute(
+                "DELETE FROM alertas_incidentes WHERE status = 'RESOLVIDO' AND atualizado_em < ?",
+                (corte_inc,),
+            )
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+            return {
+                "envios_removidos": int(cur_env.rowcount or 0),
+                "incidentes_removidos": int(cur_inc.rowcount or 0),
+            }

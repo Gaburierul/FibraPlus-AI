@@ -40,9 +40,35 @@
     });
     fecharSidebarMobile();
 
-    if (modo === "flow") {
-      el.quickPanelTitle.textContent = "Ravicor Flow & Anti-DDoS (Sem IA)";
-      el.quickPanelSub.textContent = "Tráfego agregado ao vivo, anomalias de baseline, eventos DDoS, mitigações e top ASNs.";
+    if (modo === "sites_externos") {
+      el.quickPanelTitle.textContent = "Sites & Serviços Externos (Ravicor)";
+      el.quickPanelSub.textContent = "Sondas de latência/perda para sites, rotas e DNS externo + catálogo Downdetector (histórico sob demanda).";
+      el.quickPanelControls.innerHTML = `
+        <div class="quick-subtabs" id="q-ext-tabs">
+          <button class="filter-pill active" data-emodo="sites_externos" type="button">Sondas (Sites · Rotas · DNS)</button>
+          <button class="filter-pill" data-emodo="servicos" type="button">Catálogo Downdetector</button>
+        </div>
+        <input class="quick-input" id="q-ext-termo" placeholder="Filtrar site, rota, DNS ou serviço (ex.: YouTube, WhatsApp, PIX)..." />
+        <button class="btn-primary btn-sm" id="q-ext-go" type="button">Atualizar</button>`;
+      let extModo = "sites_externos";
+      const rodarExt = () => executarQuickSitesExternos(extModo);
+      el.quickPanelControls.querySelectorAll("[data-emodo]").forEach((btn) => {
+        btn.onclick = () => {
+          extModo = btn.dataset.emodo;
+          el.quickPanelControls.querySelectorAll("[data-emodo]").forEach((b) =>
+            b.classList.toggle("active", b.dataset.emodo === extModo)
+          );
+          rodarExt();
+        };
+      });
+      document.getElementById("q-ext-go").onclick = rodarExt;
+      document.getElementById("q-ext-termo").onkeydown = (e) => {
+        if (e.key === "Enter") rodarExt();
+      };
+      rodarExt();
+    } else if (modo === "flow") {
+      el.quickPanelTitle.textContent = "Ravicor Flow & Anti-DDoS";
+      el.quickPanelSub.textContent = "Tráfego ao vivo, anomalias de baseline, eventos DDoS, top ASNs, BGP e saúde do coletor.";
       el.quickPanelControls.innerHTML = `
         <div class="quick-subtabs" id="q-flow-tabs">
           <button class="filter-pill active" data-fmodo="resumo" type="button">Visão Geral</button>
@@ -50,6 +76,7 @@
           <button class="filter-pill" data-fmodo="eventos" type="button">Eventos DDoS</button>
           <button class="filter-pill" data-fmodo="top" type="button">Top ASNs</button>
           <button class="filter-pill" data-fmodo="bgp" type="button">Peers BGP</button>
+          <button class="filter-pill" data-fmodo="saude" type="button">Saúde Coletor</button>
         </div>
         <input class="quick-input" id="q-flow-termo" placeholder="Filtrar interface, exporter, vetor ou IP (opcional)..." />
         <button class="btn-primary btn-sm" id="q-flow-go" type="button">Atualizar</button>`;
@@ -70,8 +97,8 @@
       };
       rodarFlow();
     } else if (modo === "ravicor") {
-      el.quickPanelTitle.textContent = "Ravicor NOC — OLTs, BRAS, RBL, DNS e Alertas (Sem IA)";
-      el.quickPanelSub.textContent = "Consulta direta somente leitura nos módulos ativos do Ravicor v7.2.";
+      el.quickPanelTitle.textContent = "Rede Ravicor — OLTs, BRAS, RBL, DNS e Sensores";
+      el.quickPanelSub.textContent = "Leitura seletiva por módulo nos dados operacionais do Ravicor v7.2.";
       el.quickPanelControls.innerHTML = `
         <div class="quick-subtabs" id="q-ravi-tabs">
           <button class="filter-pill active" data-rmodo="olts" type="button">OLTs &amp; Incidentes</button>
@@ -100,8 +127,8 @@
       };
       rodarRavi();
     } else if (modo === "smartolt") {
-      el.quickPanelTitle.textContent = "SmartOLT — Quedas PON, OLTs e ONUs (Sem IA)";
-      el.quickPanelSub.textContent = "Consulta direta somente leitura com cache em memória e proteção de cota (sem polling automático).";
+      el.quickPanelTitle.textContent = "SmartOLT — Quedas PON, OLTs e ONUs";
+      el.quickPanelSub.textContent = "Leitura com cache e proteção de cota (sem polling automático).";
       el.quickPanelControls.innerHTML = `
         <div class="quick-subtabs" id="q-so-tabs">
           <button class="filter-pill active" data-somodo="resumo" type="button">Quedas &amp; OLTs</button>
@@ -154,7 +181,7 @@
       atualizarControlesSo();
       rodarSo();
     } else if (modo === "plantao") {
-      el.quickPanelTitle.textContent = "Relatórios de Plantão (Sem IA)";
+      el.quickPanelTitle.textContent = "Relatórios de Plantão";
       el.quickPanelSub.textContent = "Passagem de turno 08h–18h (Diurno) e 18h–08h (Noturno) direto do Zabbix, com download em .md e PDF.";
       el.quickPanelControls.innerHTML = `
         <select class="quick-select" id="q-plantao-tipo" aria-label="Turno do plantão">
@@ -187,8 +214,8 @@
       el.quickPanelSub.textContent = "Sincronizado com config/filtros_alertas.json (hot-reload imediato no webhook) + histórico #ALT.";
       if (abrirFiltrosAlertas) abrirFiltrosAlertas();
     } else if (modo === "consumo") {
-      el.quickPanelTitle.textContent = "Consumo estimado de créditos Gemini (R$)";
-      el.quickPanelSub.textContent = "Cálculo em tempo real a partir dos tokens gravados em logs/envios.jsonl e no histórico local do painel.";
+      el.quickPanelTitle.textContent = "Consumo estimado de IA (R$)";
+      el.quickPanelSub.textContent = "Tokens e custos estimados de NVIDIA NIM e Gemini (logs/envios.jsonl + histórico do painel).";
       el.quickPanelControls.innerHTML = `<button class="btn-primary btn-sm" id="q-consumo-go" type="button">Atualizar</button>`;
       document.getElementById("q-consumo-go").onclick = () => executarQuickConsumo();
       executarQuickConsumo();
@@ -332,6 +359,17 @@
             .join("")
         : `<tr><td colspan="5">Nenhum registro recente em logs/envios.jsonl.</td></tr>`;
 
+      const topo = d.topologia || {};
+      const provIa = d.provedores_ia || {};
+      const iaLabel = provIa.nvidia_configurada
+        ? `<span class="badge badge-ok">NVIDIA NIM</span>`
+        : provIa.gemini_configurada
+          ? `<span class="badge badge-neutral">Gemini</span>`
+          : `<span class="badge badge-danger">Sem chave</span>`;
+      const topoBadge = topo.disponivel
+        ? `<span class="badge badge-ok">${esc(topo.equipamentos)} eq · ${esc(topo.enlaces_ospf)} OSPF</span>`
+        : `<span class="badge badge-warn">Ausente</span>`;
+
       el.quickPanelBody.innerHTML = `
         <div class="kpi-row">
           <div class="kpi-card">
@@ -349,6 +387,14 @@
           <div class="kpi-card">
             <span class="kpi-label">API SmartOLT (Leitura)</span>
             <span class="kpi-val kpi-val-sm">${soBadge}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Topologia VIAMS</span>
+            <span class="kpi-val kpi-val-sm">${topoBadge}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Provedor IA</span>
+            <span class="kpi-val kpi-val-sm">${iaLabel}${provIa.fallback_gemini_ativo && provIa.nvidia_configurada ? ' <span class="badge badge-neutral">+ Fallback Gemini</span>' : ""}</span>
           </div>
         </div>
         <div class="table-wrap">
@@ -644,7 +690,7 @@
             .map(
               (m) => `<tr>
                 <td class="mono">${esc(m.modelo)}</td>
-                <td>${String(m.regime || "").startsWith("Free Tier") || m.brl_economia_30d > 0 ? `<span class="badge badge-ok">Free Tier</span>` : `<span class="badge badge-neutral">Paid Tier</span>`}</td>
+                <td>${String(m.regime || "").startsWith("NVIDIA") ? `<span class="badge badge-ok">NVIDIA NIM</span>` : String(m.regime || "").startsWith("Free Tier") || m.brl_economia_30d > 0 ? `<span class="badge badge-ok">Free Tier</span>` : `<span class="badge badge-neutral">Paid Tier</span>`}</td>
                 <td class="mono">${esc(m.chamadas_30d)}</td>
                 <td class="mono">${Number(m.tokens_30d || 0).toLocaleString("pt-BR")}</td>
                 <td class="mono"><strong>${esc(fmtBrl(m.brl_30d))}</strong></td>
@@ -805,6 +851,34 @@
         return;
       }
 
+      if (modo === "saude") {
+        const h = d.health || {};
+        const manRows = (d.ultimas_manutencoes || [])
+          .map(
+            (m) => `<tr>
+              <td class="mono">${esc(m.inicio || "-")} → ${esc(m.fim || "-")}</td>
+              <td>${esc(m.escopo || "-")}</td>
+              <td>${esc(m.motivo || "-")}</td>
+              <td>${Number(m.ativa) === 1 ? '<span class="badge badge-warn">Ativa</span>' : '<span class="badge badge-neutral">Encerrada</span>'}</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Coletor Flow</span><span class="kpi-val kpi-val-sm">${d.coletor_online ? '<span class="badge badge-ok">Online</span>' : '<span class="badge badge-danger">Offline</span>'}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Flows / s</span><span class="kpi-val">${Number(d.flows_por_seg || 0).toLocaleString("pt-BR")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Drops kernel</span><span class="kpi-val">${esc(h.drops_kernel ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Regras DDoS ativas</span><span class="kpi-val">${esc(d.deteccoes_ativas ?? 0)} / ${esc(d.deteccoes_total ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">RAM (RSS)</span><span class="kpi-val">${h.rss_mb != null ? `${Math.round(Number(h.rss_mb))} MB` : "-"}</span></div>
+          </div>
+          <h4 class="quick-subhead">Janelas de manutenção / silenciamento</h4>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Janela</th><th>Escopo</th><th>Motivo</th><th>Status</th></tr></thead>
+            <tbody>${manRows || '<tr><td colspan="4">Nenhuma janela de manutenção registrada.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
       if (modo === "bgp") {
         const peers = d.route_peers || [];
         const rows = peers
@@ -870,6 +944,122 @@
           <thead><tr><th>Início</th><th>Vetor</th><th>Destino</th><th>Pico</th><th>Status</th></tr></thead>
           <tbody>${evsRows || '<tr><td colspan="5">Nenhum evento recente.</td></tr>'}</tbody>
         </table></div>`;
+    } catch (err) {
+      el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function carregarHistoricoSensorRavicor(sensorId, nomeAlvo, destinoEl) {
+    if (!destinoEl || !sensorId) return;
+    destinoEl.innerHTML = `<div class="live-status mt-8"><span class="spinner"></span>Carregando histórico (4h) de ${esc(nomeAlvo || `sensor ${sensorId}`)}...</div>`;
+    try {
+      const resp = await fetch(`/api/rapido/ravicor-rede?modo=historico_sensor&sensor_id=${encodeURIComponent(sensorId)}&horas=4`);
+      const d = await resp.json();
+      if (!d.ok) throw new Error(d.erro || "Falha ao carregar histórico do sensor");
+      const lat = d.latencia_ms || null;
+      const jit = d.jitter_ms || null;
+      const per = d.perda_pacotes_pct || null;
+      const deg = d.janelas_degradacao || [];
+      const degHtml = deg.length
+        ? `<div class="mt-8"><strong>Janelas de degradação:</strong> ${deg
+            .map((w) => `<span class="badge badge-danger">${esc(w.status)} ${esc(w.inicio)}–${esc(w.fim)} (${esc(w.amostras)} min)</span>`)
+            .join(" ")}</div>`
+        : `<div class="mt-8 text-ok-bold">Sem quedas ou alertas nas últimas ${esc(d.janela_horas || 4)}h.</div>`;
+      destinoEl.innerHTML = `
+        <div class="quick-detail-box mt-8">
+          <div class="quick-strip-flex">
+            <strong>${esc(nomeAlvo || `Sensor #${sensorId}`)}</strong>
+            <span>${esc(d.total_amostras || 0)} amostras (${esc(d.inicio_amostra || "-")} → ${esc(d.fim_amostra || "-")})</span>
+          </div>
+          <div class="quick-strip-flex mt-8">
+            ${lat ? `<span>Latência: mín <strong>${esc(lat.min)} ms</strong> · média <strong>${esc(lat.media)} ms</strong> · p95 <strong>${esc(lat.p95)} ms</strong> · máx <strong>${esc(lat.max)} ms</strong></span>` : ""}
+            ${jit ? `<span>Jitter: média <strong>${esc(jit.media)} ms</strong> · máx <strong>${esc(jit.max)} ms</strong></span>` : ""}
+            ${per ? `<span>Perda: máx <strong>${esc(per.max)}%</strong> (${esc(per.amostras_com_perda)} amostra(s) com perda)</span>` : ""}
+          </div>
+          ${degHtml}
+        </div>`;
+    } catch (err) {
+      destinoEl.innerHTML = `<div class="error-banner mt-8">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function executarQuickSitesExternos(modo = "sites_externos") {
+    const termo = (document.getElementById("q-ext-termo")?.value || "").trim();
+    el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consultando monitoramento externo no Ravicor...</div>`;
+    try {
+      const resp = await fetch(`/api/rapido/ravicor-rede?modo=${encodeURIComponent(modo)}&termo=${encodeURIComponent(termo)}`);
+      const d = await resp.json();
+      if (!d.ok) throw new Error(d.erro || "Falha ao consultar serviços externos");
+
+      state.quickPromptContext = `Analise o monitoramento externo do Ravicor (modo=${modo}${termo ? `, filtro=${termo}` : ""}), investigue eventuais falhas/latências em sites, rotas ou DNS e aponte se há impacto de borda ou serviço externo.`;
+
+      if (modo === "servicos") {
+        const rows = (d.servicos || [])
+          .map(
+            (s) => `<tr>
+              <td><strong>${esc(s.nome)}</strong></td>
+              <td><span class="badge badge-neutral">${esc(s.categoria)}</span></td>
+              <td class="mono">${esc(s.slug || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        el.quickPanelBody.innerHTML = `
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Downdetector</span><span class="kpi-val kpi-val-sm">${d.monitoramento_ativo ? '<span class="badge badge-ok">Ativo</span>' : '<span class="badge badge-warn">Inativo</span>'}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Serviços monitorados</span><span class="kpi-val">${esc(d.total_servicos ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Alertas abertos (BR)</span><span class="kpi-val">${Number(d.alertas_abertos || 0).toLocaleString("pt-BR")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">UF referência</span><span class="kpi-val">${esc(d.uf_referencia || "-")}</span></div>
+          </div>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Serviço</th><th>Categoria</th><th>Slug</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="3">Nenhum serviço encontrado para o filtro.</td></tr>'}</tbody>
+          </table></div>`;
+        return;
+      }
+
+      const dd = d.downdetector || {};
+      const renderTabelaSondas = (titulo, lista) => {
+        if (!lista || !lista.length) return "";
+        const rows = lista
+          .map((s) => {
+            const cls = s.status === "OK" ? "badge-ok" : s.status === "Pausado" ? "badge-neutral" : s.status === "Alerta" ? "badge-warn" : "badge-danger";
+            const btnHist = s.sensor_id
+              ? `<button class="btn-secondary btn-sm btn-xs" data-ravi-hist="${esc(s.sensor_id)}" data-ravi-nome="${esc(s.nome)}" type="button">Histórico 4h</button>`
+              : "-";
+            return `<tr>
+              <td><strong>${esc(s.nome)}</strong></td>
+              <td class="mono">${esc(s.alvo || "-")}</td>
+              <td><span class="badge ${cls}">${esc(s.status)}</span></td>
+              <td class="mono">${esc(s.valor || "-")}</td>
+              <td>${btnHist}</td>
+            </tr>`;
+          })
+          .join("");
+        return `
+          <h4 class="quick-subhead">${esc(titulo)} (${lista.length})</h4>
+          <div class="table-wrap"><table class="noc-table">
+            <thead><tr><th>Alvo</th><th>Domínio / IP</th><th>Status</th><th>Leitura atual</th><th>Sob demanda</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table></div>`;
+      };
+
+      const totalOk = Math.max(0, Number(d.total_sondas || 0) - Number(d.total_com_falha || 0));
+      el.quickPanelBody.innerHTML = `
+        <div class="kpi-row">
+          <div class="kpi-card"><span class="kpi-label">Sondas externas</span><span class="kpi-val">${esc(d.total_sondas ?? 0)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Saudáveis (OK)</span><span class="kpi-val" style="color:var(--ok);">${esc(totalOk)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Com falha</span><span class="kpi-val" style="color:${d.total_com_falha ? "var(--danger)" : "var(--ok)"};">${esc(d.total_com_falha ?? 0)}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Downdetector (${esc(dd.uf_referencia || "BR")})</span><span class="kpi-val kpi-val-sm">${dd.ativo ? `<span class="badge badge-ok">${esc(dd.total_servicos_catalogo ?? 0)} serviços</span>` : '<span class="badge badge-neutral">-</span>'}</span></div>
+        </div>
+        <div id="q-ext-hist-slot"></div>
+        ${renderTabelaSondas("Sites Externos", d.sites)}
+        ${renderTabelaSondas("Rotas / Trânsito / IX / CDN", d.rotas)}
+        ${renderTabelaSondas("Sondas DNS Externas", d.dns_externo)}`;
+
+      const slot = document.getElementById("q-ext-hist-slot");
+      el.quickPanelBody.querySelectorAll("[data-ravi-hist]").forEach((btn) => {
+        btn.onclick = () => carregarHistoricoSensorRavicor(btn.dataset.raviHist, btn.dataset.raviNome, slot);
+      });
     } catch (err) {
       el.quickPanelBody.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
     }

@@ -126,6 +126,13 @@ class TelegramClient:
                         reply_to_message_id=reply_to_message_id,
                         fallback_texto_puro=False,
                     )
+                if resp.status_code in {502, 503, 504}:
+                    if tentativa >= tentativas:
+                        raise TelegramErro(
+                            f"Telegram temporariamente indisponível (HTTP {resp.status_code}); tentativas esgotadas."
+                        )
+                    time.sleep(2 * tentativa)
+                    continue
                 if resp.status_code != 429:
                     raise TelegramErro(f"Telegram recusou o envio (HTTP {resp.status_code}).")
                 if tentativa >= tentativas:

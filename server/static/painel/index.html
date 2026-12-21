@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR" data-theme="light">
+<html lang="pt-BR" data-theme="light" data-palette="azul">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,6 +15,11 @@
       } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
         document.documentElement.setAttribute("data-theme", "dark");
       }
+      var pal = localStorage.getItem("noc_palette");
+      var validas = ["azul", "verde", "vermelho", "ambar", "roxo", "grafite"];
+      if (pal && validas.indexOf(pal) !== -1) {
+        document.documentElement.setAttribute("data-palette", pal);
+      }
     })();
   </script>
 </head>
@@ -25,14 +30,15 @@
       <div class="sidebar-header">
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <path d="M4 6h16l-9 12h9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
-              <circle cx="19" cy="6" r="2.2" fill="#06bcf9" />
+            <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
+              <path d="M6.5 23V9h9.5M6.5 15.8h7.4" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M18.2 23V9h4.6a4.2 4.2 0 0 1 0 8.4h-4.6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="25.6" cy="22.2" r="2.4" fill="var(--cyan)" />
             </svg>
           </div>
           <div class="brand-text">
             <span class="brand-title">FibraPlus NOC</span>
-            <span class="brand-sub">Operação &amp; Diagnóstico</span>
+            <span class="brand-sub">ASN 61622 · Somente leitura</span>
           </div>
         </div>
         <button class="btn-primary btn-new-chat" id="btn-nova-conversa" type="button">
@@ -43,33 +49,60 @@
         </button>
       </div>
 
-      <!-- Consultas Rápidas sem IA -->
+      <!-- Consultas Rápidas organizadas por serviço (0 tokens de IA) -->
       <section class="sidebar-section">
         <div class="section-label">
           <span>Consultas rápidas</span>
-          <span class="tag-zero-ia">Sem IA</span>
+          <span class="tag-zero-ia" title="Consultas diretas às APIs, sem consumo de tokens de IA">0 tokens</span>
         </div>
-        <div class="quick-grid">
-          <button class="quick-btn" data-quick="infra" type="button">
+
+        <div class="quick-service-tabs" role="tablist" aria-label="Serviços de consulta rápida">
+          <button class="quick-tab-btn active" data-qtab="noc" type="button" role="tab" aria-selected="true">NOC</button>
+          <button class="quick-tab-btn" data-qtab="ftth" type="button" role="tab" aria-selected="false">FTTH</button>
+          <button class="quick-tab-btn" data-qtab="ravicor" type="button" role="tab" aria-selected="false">Ravicor</button>
+          <button class="quick-tab-btn" data-qtab="sistema" type="button" role="tab" aria-selected="false">Sistema</button>
+        </div>
+
+        <div class="quick-grid" data-qtab-panel="noc">
+          <button class="quick-btn" data-quick="infra" type="button" title="Problemas ativos de infraestrutura no Zabbix">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M22 12h-4l-3 9L9 3l-3 9H2" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <span>Infra ativa</span>
           </button>
-          <button class="quick-btn" data-quick="saude" type="button">
+          <button class="quick-btn" data-quick="feed_alertas" type="button" title="Espelho dos alertas disparados no Telegram">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            <span>Saúde NOC</span>
+            <span>Alertas ao Vivo</span>
           </button>
-          <button class="quick-btn" data-quick="ixc" type="button">
+          <button class="quick-btn" data-quick="filtros" type="button" title="Filtros dinâmicos do Telegram e histórico #ALT">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Filtros</span>
+          </button>
+          <button class="quick-btn" data-quick="plantao" type="button" title="Relatórios de passagem de turno (.md e PDF)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
+              <polyline points="14 2 14 8 20 8" stroke-linecap="round" stroke-linejoin="round" />
+              <line x1="8" y1="13" x2="16" y2="13" stroke-linecap="round" />
+              <line x1="8" y1="17" x2="13" y2="17" stroke-linecap="round" />
+            </svg>
+            <span>Plantão</span>
+          </button>
+        </div>
+
+        <div class="quick-grid hidden" data-qtab-panel="ftth">
+          <button class="quick-btn" data-quick="ixc" type="button" title="Diagnóstico unificado de cliente (IXC + SmartOLT)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="7" />
               <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
             </svg>
-            <span>Consulta IXC</span>
+            <span>Cliente IXC</span>
           </button>
-          <button class="quick-btn" data-quick="olt" type="button">
+          <button class="quick-btn" data-quick="olt" type="button" title="Saúde PON a PON de OLT (Zabbix + SmartOLT)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="2" y="4" width="20" height="6" rx="1.5" />
               <rect x="2" y="14" width="20" height="6" rx="1.5" />
@@ -78,50 +111,54 @@
             </svg>
             <span>PON / OLT</span>
           </button>
-          <button class="quick-btn" data-quick="flow" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M12 2L3 7v6c0 5.5 3.8 10.7 9 12 5.2-1.3 9-6.5 9-12V7l-9-5z" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M8 12h2l2-3 2 6 2-3h2" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <span>Flow / DDoS</span>
-          </button>
-          <button class="quick-btn" data-quick="ravicor" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" stroke-linecap="round" />
-            </svg>
-            <span>Ravicor NOC</span>
-          </button>
-          <button class="quick-btn" data-quick="smartolt" type="button" title="SmartOLT — quedas PON, OLTs, sinais e busca de ONU (Sem IA)">
+          <button class="quick-btn quick-btn-full" data-quick="smartolt" type="button" title="Quedas PON, sinal crítico, offline e busca de ONU no SmartOLT">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="5" r="2.5" />
               <circle cx="5" cy="19" r="2.5" />
               <circle cx="19" cy="19" r="2.5" />
               <path d="M12 7.5V12m0 0l-5.5 4.8M12 12l5.5 4.8" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            <span>SmartOLT</span>
+            <span>SmartOLT (Quedas &amp; ONUs)</span>
           </button>
-          <button class="quick-btn" data-quick="plantao" type="button" title="Relatórios de Plantão (Sem IA)">
+        </div>
+
+        <div class="quick-grid hidden" data-qtab-panel="ravicor">
+          <button class="quick-btn quick-btn-full" data-quick="sites_externos" type="button" title="Sondas de sites externos (YouTube, WhatsApp, Google...), rotas, DNS e Downdetector">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
-              <polyline points="14 2 14 8 20 8" stroke-linecap="round" stroke-linejoin="round" />
-              <line x1="8" y1="13" x2="16" y2="13" stroke-linecap="round" />
-              <line x1="8" y1="17" x2="13" y2="17" stroke-linecap="round" />
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" stroke-linecap="round" />
             </svg>
-            <span>Relatórios</span>
+            <span>Sites &amp; Serviços Externos</span>
           </button>
-          <button class="quick-btn" data-quick="feed_alertas" type="button" title="Alertas ao Vivo — mesmo padrão visual disparado no Telegram">
+          <button class="quick-btn" data-quick="flow" type="button" title="Tráfego ao vivo, anomalias, eventos DDoS e saúde do coletor Flow">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M12 2L3 7v6c0 5.5 3.8 10.7 9 12 5.2-1.3 9-6.5 9-12V7l-9-5z" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M8 12h2l2-3 2 6 2-3h2" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            <span>Alertas ao Vivo</span>
+            <span>Flow / DDoS</span>
           </button>
-          <button class="quick-btn" data-quick="filtros" type="button" title="Filtros do Telegram (config/filtros_alertas.json) e Histórico #ALT">
+          <button class="quick-btn" data-quick="ravicor" type="button" title="OLTs, sinal baixo, BRAS, RBL, DNS e alertas de sensores">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" stroke-linecap="round" stroke-linejoin="round" />
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M7 9h10M7 13h6M7 17h4" stroke-linecap="round" />
             </svg>
-            <span>Filtros Telegram</span>
+            <span>Rede Ravicor</span>
+          </button>
+        </div>
+
+        <div class="quick-grid hidden" data-qtab-panel="sistema">
+          <button class="quick-btn" data-quick="saude" type="button" title="Conectividade das APIs, topologia, provedor de IA e logs do webhook">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Saúde APIs</span>
+          </button>
+          <button class="quick-btn" data-quick="consumo" type="button" title="Consumo estimado de tokens e custos (NVIDIA NIM e Gemini)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="12" y1="1" x2="12" y2="23" stroke-linecap="round" />
+              <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Consumo IA</span>
           </button>
         </div>
       </section>
@@ -143,14 +180,10 @@
       </section>
 
       <div class="sidebar-footer">
-        <button class="cost-pill-btn" id="btn-abrir-consumo" data-quick="consumo" type="button" title="Abrir consumo estimado de créditos (dia, semana e mês)">
-          <span class="cost-pill-label">Consumo IA (est.)</span>
+        <button class="cost-pill-btn" id="btn-abrir-consumo" data-quick="consumo" type="button" title="Abrir detalhamento de consumo e custos de IA">
+          <span class="cost-pill-label">Consumo IA</span>
           <span class="cost-pill-value" id="sidebar-cost-val">Carregando...</span>
         </button>
-        <div class="env-badge">
-          <span class="dot-local"></span>
-          <span>Localhost · Somente leitura</span>
-        </div>
       </div>
     </aside>
 
@@ -189,7 +222,46 @@
             </svg>
           </button>
 
-          <button class="icon-btn" id="btn-tema" type="button" title="Alternar tema claro / escuro" aria-label="Alternar tema">
+          <div class="palette-wrap">
+            <button class="icon-btn" id="btn-paleta" type="button" title="Escolher tema de cores" aria-label="Escolher tema de cores" aria-haspopup="true" aria-expanded="false">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" />
+                <circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" />
+                <circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" />
+                <circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" />
+                <path d="M12 2a10 10 0 0 0 0 20c1.4 0 2.5-1.1 2.5-2.5 0-.6-.2-1.2-.6-1.6-.4-.4-.6-1-.6-1.6 0-1.4 1.1-2.5 2.5-2.5h1.7A4.5 4.5 0 0 0 22 9.3C22 5.2 17.5 2 12 2z" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <div class="palette-popover hidden" id="palette-menu" role="menu" aria-label="Paletas de cor">
+              <div class="palette-title">Tema de cores</div>
+              <button class="palette-option" data-set-palette="azul" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#0b65da;"></span>
+                <span>Azul</span>
+              </button>
+              <button class="palette-option" data-set-palette="verde" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#047857;"></span>
+                <span>Verde</span>
+              </button>
+              <button class="palette-option" data-set-palette="vermelho" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#be123c;"></span>
+                <span>Vermelho</span>
+              </button>
+              <button class="palette-option" data-set-palette="ambar" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#c2410c;"></span>
+                <span>Âmbar</span>
+              </button>
+              <button class="palette-option" data-set-palette="roxo" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#6d28d9;"></span>
+                <span>Índigo</span>
+              </button>
+              <button class="palette-option" data-set-palette="grafite" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#334155;"></span>
+                <span>Grafite</span>
+              </button>
+            </div>
+          </div>
+
+          <button class="icon-btn" id="btn-tema" type="button" title="Alternar modo claro / escuro" aria-label="Alternar modo claro ou escuro">
             <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="4" />
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" stroke-linecap="round" />
@@ -201,12 +273,12 @@
         </div>
       </header>
 
-      <!-- Painel Rápido Sem IA (Oculto por padrão) -->
+      <!-- Painel Rápido (Oculto por padrão) -->
       <section class="quick-panel hidden" id="quick-panel" aria-live="polite">
         <div class="quick-panel-head">
           <div>
             <h2 id="quick-panel-title">Consulta rápida</h2>
-            <p id="quick-panel-sub">Execução direta via API somente leitura, sem consumo de tokens.</p>
+            <p id="quick-panel-sub">Leitura direta via API, sem consumo de tokens.</p>
           </div>
           <div class="quick-panel-actions">
             <button class="btn-secondary btn-sm" id="btn-quick-enviar-chat" type="button">Analisar no chat</button>
@@ -225,11 +297,11 @@
       <section class="chat-feed" id="chat-feed">
         <div class="empty-state" id="empty-state">
           <div class="empty-header">
-            <span class="empty-kicker">CENTRAL DE VERIFICAÇÃO · ZABBIX · IXC · RAVICOR · SMARTOLT</span>
-            <h2>Investigação de Incidentes do NOC</h2>
+            <span class="empty-kicker">FIBRAPLUS NOC · INVESTIGAÇÃO OPERACIONAL</span>
+            <h2>O que você quer verificar agora?</h2>
             <p>
-              Consulte eventos ativos, séries temporais de tráfego e sinal óptico, saúde PON de OLTs e
-              diagnósticos de clientes no IXC em linguagem natural.
+              Cruze Zabbix, IXC, Ravicor, SmartOLT e a topologia VIAMS em linguagem natural ou abra
+              uma consulta direta pela barra lateral.
             </p>
           </div>
 
@@ -237,22 +309,22 @@
             <button class="starter-card" type="button" data-prompt="Quais são os problemas de infraestrutura ativos agora no Zabbix? Destaque os críticos por POP.">
               <span class="starter-tag">Zabbix · Tempo real</span>
               <strong>Problemas ativos de infraestrutura</strong>
-              <span>Mapeia incidentes abertos em backbone, PEs, switches e OLTs.</span>
+              <span>Incidentes abertos em backbone, PEs, bordas e OLTs.</span>
             </button>
             <button class="starter-card" type="button" data-prompt="Faça um levantamento dos eventos e oscilações (flapping) de infraestrutura das últimas 2 horas.">
-              <span class="starter-tag">Zabbix · Histórico</span>
-              <strong>Oscilações nas últimas 2 horas</strong>
-              <span>Identifica interfaces ou equipamentos com quedas repetidas.</span>
+              <span class="starter-tag">Zabbix · 2 horas</span>
+              <strong>Oscilações recentes (flapping)</strong>
+              <span>Interfaces e equipamentos com quedas repetidas na janela.</span>
             </button>
-            <button class="starter-card" type="button" data-prompt="Verifique a saúde geral do NOC: conectividade das APIs Zabbix e IXC e últimos lotes do webhook.">
-              <span class="starter-tag">NOC · Operação</span>
-              <strong>Saúde do NOC e últimos lotes</strong>
-              <span>Confere latência das integrações e histórico recente do webhook.</span>
+            <button class="starter-card" type="button" data-prompt="Verifique o monitoramento de sites externos, rotas (VIVO, PTT SP4, ALT, CDN), DNS e Downdetector no Ravicor.">
+              <span class="starter-tag">Ravicor · Externo</span>
+              <strong>Sites externos, rotas e DNS</strong>
+              <span>Latência, perda e disponibilidade de apps, trânsito e DNS.</span>
             </button>
             <button class="starter-card" type="button" data-prefill="Diagnostique o cliente (IXC + SmartOLT + BRAS): ">
               <span class="starter-tag">IXC · SmartOLT · BRAS</span>
               <strong>Diagnóstico completo de cliente</strong>
-              <span>Preenche o campo para informar login, IP, serial (ex.: 71BF) ou CTO.</span>
+              <span>Informe login, IP, serial (ex.: 71BF) ou CTO para cruzar.</span>
             </button>
           </div>
         </div>
@@ -266,7 +338,7 @@
           <textarea
             id="input-mensagem"
             rows="1"
-            placeholder="Descreva o incidente, equipamento, cidade, login ou IP para investigar..."
+            placeholder="Descreva o incidente, equipamento, site externo, cidade, login ou IP..."
             autocomplete="off"
           ></textarea>
           <div class="composer-actions">
