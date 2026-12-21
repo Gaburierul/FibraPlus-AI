@@ -9,12 +9,16 @@
     fmtBrl,
     fecharSidebarMobile,
     carregarRelatoriosPlantao,
+    abrirFiltrosAlertas,
+    abrirFeedAlertas,
+    fecharFeedAlertas,
   }) {
   /* ---------------------------------------------------------------------- */
   /* Painel de Consultas Rápidas (0 tokens de IA)                           */
   /* ---------------------------------------------------------------------- */
 
   function fecharQuickPanel() {
+    if (fecharFeedAlertas) fecharFeedAlertas();
     el.quickPanel.classList.add("hidden");
     el.quickPanel.classList.remove("quick-panel-tall");
     state.quickMode = null;
@@ -22,11 +26,15 @@
   }
 
   function abrirQuickPanel(modo) {
+    if (modo !== "feed_alertas" && fecharFeedAlertas) fecharFeedAlertas();
     state.quickMode = modo;
     state.quickPromptContext = "";
     el.quickPanel.classList.remove("hidden");
-    el.quickPanel.classList.toggle("quick-panel-tall", modo === "plantao");
-    el.btnQuickEnviarChat.classList.toggle("hidden", modo === "consumo" || modo === "plantao");
+    el.quickPanel.classList.toggle("quick-panel-tall", modo === "plantao" || modo === "filtros" || modo === "feed_alertas");
+    el.btnQuickEnviarChat.classList.toggle(
+      "hidden",
+      modo === "consumo" || modo === "plantao" || modo === "filtros" || modo === "feed_alertas"
+    );
     document.querySelectorAll(".quick-btn, .cost-pill-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.quick === modo);
     });
@@ -170,6 +178,14 @@
       document.getElementById("q-plantao-gerar").onclick = () => gerarNovoRelatorioPlantao();
       document.getElementById("q-plantao-atualizar").onclick = () => carregarRelatoriosPlantao();
       carregarRelatoriosPlantao();
+    } else if (modo === "feed_alertas") {
+      el.quickPanelTitle.textContent = "Alertas ao Vivo (Espelho do Telegram)";
+      el.quickPanelSub.textContent = "Exibe os mesmos alertas e a mesma formatação disparados no Telegram, com clique para copiar e filtrar por #ALT_XXXX.";
+      if (abrirFeedAlertas) abrirFeedAlertas();
+    } else if (modo === "filtros") {
+      el.quickPanelTitle.textContent = "Filtros & Alertas do Telegram";
+      el.quickPanelSub.textContent = "Sincronizado com config/filtros_alertas.json (hot-reload imediato no webhook) + histórico #ALT.";
+      if (abrirFiltrosAlertas) abrirFiltrosAlertas();
     } else if (modo === "consumo") {
       el.quickPanelTitle.textContent = "Consumo estimado de créditos Gemini (R$)";
       el.quickPanelSub.textContent = "Cálculo em tempo real a partir dos tokens gravados em logs/envios.jsonl e no histórico local do painel.";
@@ -358,6 +374,9 @@
 
       const stMap = {
         ONLINE_NORMAL: "badge-ok",
+        ONLINE_COM_OS: "badge-warn",
+        ONLINE_INSTAVEL: "badge-warn",
+        ONLINE_SINAL_DEGRADADO: "badge-danger",
         FALHA_TECNICA_OFFLINE: "badge-danger",
         BLOQUEIO_ADMINISTRATIVO: "badge-warn",
         OS_EM_ANDAMENTO: "badge-warn",
@@ -401,8 +420,44 @@
         .join("");
 
       const soOnu = d.smartolt_onu || null;
+      const soVivo = d.smartolt_ao_vivo || null;
+      const ctoCtx = d.contexto_cto_pon || null;
+      const veredito = d.veredito || null;
+      const estRad = d.analise_estabilidade || {};
       const soCands = d.smartolt_candidatos || [];
       const soOut = d.smartolt_outage_pon || null;
+
+      let vereditoHtml = "";
+      if (veredito && veredito.resumo_tecnico) {
+        const vCls =
+          veredito.causa_provavel === "NORMAL"
+            ? "badge-ok"
+            : ["BLOQUEIO_ADMINISTRATIVO", "FLAPPING_INSTABILIDADE", "PPPOE_ROTEADOR_OU_BRAS"].includes(veredito.causa_provavel)
+            ? "badge-warn"
+            : "badge-danger";
+        const ctoChip = ctoCtx
+          ? `<span>${esc(ctoCtx.escopo)} <code>${esc(ctoCtx.odb || ctoCtx.pon || "-")}</code>: <strong>${esc(ctoCtx.online)}/${esc(ctoCtx.total_amostra)}</strong> online (${esc(ctoCtx.los)} LOS · ${esc(ctoCtx.power_fail)} PWR${ctoCtx.rx_mediana_dbm !== null && ctoCtx.rx_mediana_dbm !== undefined ? ` · mediana ${esc(ctoCtx.rx_mediana_dbm)} dBm` : ""})</span>`
+          : "";
+        const radChip =
+          estRad.sessoes_analisadas > 0
+            ? `<span>Radius: <strong>${esc(estRad.quedas_24h ?? 0)}</strong> quedas/24h (${esc(estRad.quedas_2h ?? 0)} em 2h${estRad.ultima_causa_desconexao ? ` · ${esc(estRad.ultima_causa_desconexao)}` : ""})</span>`
+            : "";
+        const vivoChip = soVivo
+          ? `<span class="badge badge-warn">Ao vivo OLT: ${esc(soVivo.status || "?")} (${esc(soVivo.signal_1310 || "-")})</span>`
+          : "";
+        vereditoHtml = `
+          <div class="quick-detail-box" style="margin-bottom:10px;">
+            <div class="quick-strip-flex">
+              <span class="badge ${vCls}">${esc(veredito.causa_provavel)}</span>
+              <span>Escopo: <strong>${esc(veredito.escopo)}</strong></span>
+              <span>Confiança: <strong>${esc(veredito.confianca)}</strong></span>
+              ${vivoChip}
+            </div>
+            <div class="mt-8"><strong>Veredito cruzado:</strong> ${esc(veredito.resumo_tecnico)}</div>
+            ${ctoChip || radChip ? `<div class="quick-strip-flex mt-8 text-muted">${ctoChip}${radChip}</div>` : ""}
+          </div>`;
+      }
+
       let smartoltHtml = "";
       if (soOnu) {
         const stLow = String(soOnu.status || "").toLowerCase();
@@ -458,6 +513,7 @@
           <span class="badge ${cls}">${esc(d.status_operacional)}</span>
           <strong>${esc(d.resumo || "")}</strong>
         </div>
+        ${vereditoHtml}
         ${loginsHtml ? `<div class="table-wrap"><table class="noc-table"><thead><tr><th>Login</th><th>Radius</th><th>IP</th><th>MAC</th><th>Última queda</th></tr></thead><tbody>${loginsHtml}</tbody></table></div>` : ""}
         ${fibraHtml ? `<div class="table-wrap"><table class="noc-table"><thead><tr><th>ONU / Serial</th><th>PON</th><th>RX</th><th>TX</th><th>Causa última queda</th></tr></thead><tbody>${fibraHtml}</tbody></table></div>` : ""}
         ${smartoltHtml}

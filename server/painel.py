@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 RAIZ = Path(__file__).resolve().parent.parent
 if str(RAIZ) not in sys.path:
@@ -38,10 +38,18 @@ from noc.agente_investigacao import (  # noqa: E402
     investigar_streaming,
     resolver_modelo,
 )
+from noc.alert_store import AlertStore  # noqa: E402
 from noc.chat_store import ChatStore  # noqa: E402
 from noc.consulta import FUSO  # noqa: E402
 from noc.custos import calcular_custo_tokens, resumo_consumo  # noqa: E402
 from noc.ferramentas_noc import executar_ferramenta, obter_resumo_smartolt_para_host  # noqa: E402
+from noc.filtros_alertas import (  # noqa: E402
+    ConfigFiltrosAlertas,
+    ConflitoVersaoFiltros,
+    GerenciadorFiltrosAlertas,
+    avaliar_alerta,
+)
+from noc.parser import PROBLEMA, RESOLVIDO, Alerta  # noqa: E402
 from noc.relatorios import (  # noqa: E402
     PASTA_RELATORIOS_PADRAO,
     excluir_relatorio,
@@ -54,6 +62,8 @@ from noc.relatorios import (  # noqa: E402
 PASTA_ESTATICOS = Path(__file__).resolve().parent / "static" / "painel"
 PASTA_RELATORIOS = PASTA_RELATORIOS_PADRAO
 store = ChatStore()
+filtros_alertas_store = GerenciadorFiltrosAlertas()
+alertas_store = AlertStore()
 
 app = FastAPI(
     title="FibraPlus NOC — Painel de Investigação",
@@ -91,6 +101,23 @@ class GerarRelatorioReq(BaseModel):
     escopo: str = Field(default="infra", pattern="^(infra|todos|clientes)$")
     severidade_min: int = Field(default=2, ge=0, le=5)
     termo: str = Field(default="", max_length=120)
+
+
+class SalvarFiltrosAlertasReq(BaseModel):
+    config: dict[str, Any]
+    versao_arquivo: str | None = Field(default=None, max_length=64)
+    forcar: bool = False
+
+
+class SimularFiltroReq(BaseModel):
+    origem: str = Field(default="ZABBIX", pattern="^(ZABBIX|RAVI)$")
+    equipamento: str = Field(..., min_length=1, max_length=200)
+    problema: str = Field(..., min_length=1, max_length=500)
+    severidade: int = Field(default=3, ge=-1, le=5)
+    status: str = Field(default=PROBLEMA, pattern="^(PROBLEMA|RESOLVIDO)$")
+    tags: dict[str, str] = Field(default_factory=dict)
+    tem_incidente_aberto: bool = False
+    config: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -307,88 +334,48 @@ async def rapido_saude(testar_apis: bool = Query(default=True)) -> JSONResponse:
 @app.get("/api/rapido/ixc")
 async def rapido_ixc(termo: str = Query(..., min_length=1, max_length=120)) -> JSONResponse:
     def _consultar() -> JSONResponse:
-        ok, raw_diag, _ = executar_ferramenta("ixc_diagnosticar_cliente", {"termo": termo})
-        diag = json.loads(raw_diag)
-        sessoes: list[dict[str, Any]] = []
-        if ok:
-            logins = diag.get("logins") or []
-            if logins and logins[0].get("login"):
-                ok_rad, raw_rad, _ = executar_ferramenta(
-                    "ixc_historico_radius", {"username": logins[0]["login"], "limite": 8}
-                )
-                if ok_rad:
-                    sessoes = json.loads(raw_rad).get("sessoes") or []
-            elif "." in termo and termo.replace(".", "").isdigit():
-                ok_rad, raw_rad, _ = executar_ferramenta(
-                    "ixc_historico_radius",
-                    {"ip": termo, "prefixo_ip": termo.endswith("."), "limite": 10},
-                )
-                if ok_rad:
-                    sessoes = json.loads(raw_rad).get("sessoes") or []
-        diag["sessoes_radius"] = sessoes
-        # Enriquece automaticamente com SmartOLT (busca flexível paginada no banco, sem tocar OLT ao vivo)
-        smartolt_onu: dict[str, Any] | None = None
-        smartolt_candidatos: list[dict[str, Any]] = []
-        smartolt_outage: dict[str, Any] | None = None
-        if ok and smartolt_configurado():
-            try:
-                fibra = diag.get("fibra_onus") or []
-                sn_so = ""
-                if diag.get("status_operacional") != "BUSCA_AMBIGUA":
-                    for f_item in fibra:
-                        if isinstance(f_item, dict):
-                            cand_sn = str(f_item.get("serial") or f_item.get("mac") or "").strip()
-                            if len(cand_sn) >= 8:
-                                sn_so = cand_sn
-                                break
-                logins = diag.get("logins") or []
-                login_so = (
-                    str(logins[0].get("login") or "").strip()
-                    if diag.get("status_operacional") != "BUSCA_AMBIGUA" and logins and isinstance(logins[0], dict)
-                    else ""
-                )
-                args_so: dict[str, Any] = {"modo": "buscar", "limite": 10}
-                if sn_so:
-                    args_so["sn"] = sn_so
-                elif login_so:
-                    args_so["termo"] = login_so
-                else:
-                    args_so["termo"] = termo
-                ok_so, raw_so, _ = executar_ferramenta("smartolt_onu", args_so)
-                if ok_so:
-                    onus_so = json.loads(raw_so).get("onus") or []
-                    if sn_so and onus_so:
-                        smartolt_onu = onus_so[0]
-                    elif len(onus_so) == 1:
-                        smartolt_onu = onus_so[0]
-                        # Ponte reversa: se o IXC não achou antes, tenta o SN exato da ONU única
-                        if diag.get("status_operacional") == "NAO_ENCONTRADO" and smartolt_onu.get("sn"):
-                            ok_rev, raw_rev, _ = executar_ferramenta(
-                                "ixc_diagnosticar_cliente", {"termo": str(smartolt_onu["sn"])}
-                            )
-                            if ok_rev:
-                                diag_rev = json.loads(raw_rev)
-                                if diag_rev.get("encontrado"):
-                                    diag = diag_rev
-                                    diag["sessoes_radius"] = sessoes
-                    elif len(onus_so) > 1:
-                        smartolt_candidatos = onus_so[:10]
-                if smartolt_onu and smartolt_onu.get("olt_id") is not None:
-                    ok_out, raw_out, _ = executar_ferramenta("smartolt_olts", {"modo": "outages", "limite": 40})
-                    if ok_out:
-                        for p in json.loads(raw_out).get("pons") or []:
-                            if (
-                                str(p.get("olt_id") or "") == str(smartolt_onu.get("olt_id") or "")
-                                and p.get("pon") == smartolt_onu.get("pon")
-                            ):
-                                smartolt_outage = p
-                                break
-            except Exception:  # noqa: BLE001
-                pass
-        diag["smartolt_onu"] = smartolt_onu
-        diag["smartolt_candidatos"] = smartolt_candidatos
-        diag["smartolt_outage_pon"] = smartolt_outage
-        return JSONResponse(diag, status_code=200 if ok else 502)
+        ok, raw_unif, _ = executar_ferramenta(
+            "noc_diagnosticar_cliente",
+            {"termo": termo, "incluir_historico_onu": False, "incluir_bras": False},
+        )
+        dados_unif = json.loads(raw_unif) if raw_unif else {}
+        diag = dict(dados_unif.get("ixc") or {})
+        if not diag:
+            diag = {
+                "ok": bool(dados_unif.get("ok")),
+                "termo_buscado": termo,
+                "encontrado": bool(dados_unif.get("smartolt") or dados_unif.get("smartolt_candidatos")),
+                "status_operacional": "NAO_ENCONTRADO",
+                "resumo": dados_unif.get("conclusao_cruzada") or "Nenhum registro encontrado.",
+                "logins": [],
+                "fibra_onus": [],
+                "contratos": [],
+                "clientes": [],
+                "chamados_abertos": [],
+                "sessoes_radius": [],
+                "avisos": dados_unif.get("avisos") or [],
+            }
+        else:
+            diag["ok"] = True
+            if dados_unif.get("avisos"):
+                diag["avisos"] = list(diag.get("avisos") or []) + list(dados_unif["avisos"])
+
+        # Fallback de radacct por IP se o usuário pesquisou um IP sem login encontrado
+        if not diag.get("sessoes_radius") and "." in termo and termo.replace(".", "").isdigit():
+            ok_rad, raw_rad, _ = executar_ferramenta(
+                "ixc_historico_radius",
+                {"ip": termo, "prefixo_ip": termo.endswith("."), "limite": 10},
+            )
+            if ok_rad:
+                diag["sessoes_radius"] = json.loads(raw_rad).get("sessoes") or []
+
+        diag["smartolt_onu"] = dados_unif.get("smartolt")
+        diag["smartolt_ao_vivo"] = dados_unif.get("smartolt_ao_vivo")
+        diag["contexto_cto_pon"] = dados_unif.get("contexto_cto_pon")
+        diag["smartolt_candidatos"] = dados_unif.get("smartolt_candidatos") or []
+        diag["smartolt_outage_pon"] = dados_unif.get("em_outage_pon")
+        diag["veredito"] = dados_unif.get("veredito")
+        return JSONResponse(diag, status_code=200 if (ok or diag.get("encontrado")) else 502)
 
     return await asyncio.to_thread(_consultar)
 
@@ -600,6 +587,132 @@ async def api_excluir_relatorio(arquivo: str) -> dict[str, Any]:
     if not apagou:
         raise HTTPException(status_code=404, detail="Relatório não encontrado.")
     return {"ok": True, "arquivo": arquivo}
+
+
+# ---------------------------------------------------------------------------
+# Filtros Dinâmicos do Telegram (config/filtros_alertas.json) & Histórico #ALT
+# ---------------------------------------------------------------------------
+
+def _formatar_erros_pydantic(exc: ValidationError) -> list[str]:
+    saidas: list[str] = []
+    for err in exc.errors()[:10]:
+        local = ".".join(str(p) for p in err.get("loc") or ())
+        msg = str(err.get("msg") or "valor inválido").removeprefix("Value error, ")
+        saidas.append(f"{local}: {msg}" if local else msg)
+    return saidas
+
+
+@app.get("/api/filtros-alertas")
+async def api_obter_filtros_alertas() -> dict[str, Any]:
+    return await asyncio.to_thread(filtros_alertas_store.estado_completo, criar_se_ausente=True)
+
+
+@app.put("/api/filtros-alertas")
+async def api_salvar_filtros_alertas(req: SalvarFiltrosAlertasReq) -> JSONResponse:
+    try:
+        estado = await asyncio.to_thread(
+            filtros_alertas_store.salvar,
+            req.config,
+            versao_esperada=req.versao_arquivo,
+            forcar=req.forcar,
+        )
+        return JSONResponse(estado, status_code=200)
+    except ValidationError as exc:
+        erros = _formatar_erros_pydantic(exc)
+        return JSONResponse(
+            {"ok": False, "detail": erros[0] if erros else "Configuração inválida.", "erros": erros},
+            status_code=422,
+        )
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "detail": str(exc), "erros": [str(exc)]}, status_code=422)
+    except ConflitoVersaoFiltros as exc:
+        return JSONResponse(
+            {"ok": False, "conflito": True, "detail": str(exc), "estado_atual": exc.estado_atual},
+            status_code=409,
+        )
+
+
+@app.post("/api/filtros-alertas/reset")
+async def api_resetar_filtros_alertas() -> dict[str, Any]:
+    return await asyncio.to_thread(filtros_alertas_store.restaurar_padrao)
+
+
+@app.post("/api/filtros-alertas/simular")
+async def api_simular_filtro_alerta(req: SimularFiltroReq) -> JSONResponse:
+    try:
+        cfg = (
+            ConfigFiltrosAlertas.model_validate(req.config)
+            if req.config is not None
+            else await asyncio.to_thread(filtros_alertas_store.obter, criar_se_ausente=True)
+        )
+    except ValidationError as exc:
+        erros = _formatar_erros_pydantic(exc)
+        return JSONResponse(
+            {"ok": False, "detail": erros[0] if erros else "Configuração inválida.", "erros": erros},
+            status_code=422,
+        )
+
+    alerta = Alerta(
+        status=RESOLVIDO if req.status == RESOLVIDO else PROBLEMA,
+        equipamento=req.equipamento.strip(),
+        problema=req.problema.strip(),
+        severidade=req.severidade,
+        tags={str(k).strip().lower(): str(v).strip() for k, v in (req.tags or {}).items() if str(k).strip()},
+        origem=req.origem,
+    )
+    res = avaliar_alerta(alerta, cfg, tem_incidente_aberto=req.tem_incidente_aberto)
+    return JSONResponse(
+        {
+            "ok": True,
+            "permitido": res.permitido,
+            "motivo": res.motivo,
+            "categoria": res.categoria,
+            "classificacao": res.classificacao,
+            "apenas_enriquecimento_cliente": res.apenas_enriquecimento_cliente,
+        },
+        status_code=200,
+    )
+
+
+@app.get("/api/alertas-historico")
+async def api_alertas_historico(
+    limite: int = Query(default=60, ge=1, le=200),
+    status: str | None = Query(default=None, pattern="^(ATIVO|OSCILANDO|RESOLVIDO)$"),
+    busca: str = Query(default="", max_length=120),
+) -> dict[str, Any]:
+    contadores = await asyncio.to_thread(alertas_store.resumo_contadores)
+    itens = await asyncio.to_thread(
+        alertas_store.listar_recentes, limite=limite, status=status, busca=busca
+    )
+    return {"ok": True, "contadores": contadores, "alertas": itens}
+
+
+@app.get("/api/alertas-feed")
+async def api_alertas_feed(
+    limite: int = Query(default=40, ge=1, le=150),
+    desde_id: int = Query(default=0, ge=0),
+    origem: str = Query(default="", max_length=20),
+    classificacao: str = Query(default="", max_length=20),
+    busca: str = Query(default="", max_length=120),
+    incluir_testes: bool = Query(default=True),
+) -> dict[str, Any]:
+    contadores = await asyncio.to_thread(alertas_store.resumo_contadores)
+    itens = await asyncio.to_thread(
+        alertas_store.listar_feed_envios,
+        limite=limite,
+        desde_id=desde_id,
+        origem=origem,
+        classificacao=classificacao,
+        busca=busca,
+        incluir_testes=incluir_testes,
+    )
+    ultimo_id = max((int(it["id"]) for it in itens), default=desde_id)
+    return {
+        "ok": True,
+        "contadores": contadores,
+        "ultimo_id": ultimo_id,
+        "itens": itens,
+    }
 
 
 if __name__ == "__main__":

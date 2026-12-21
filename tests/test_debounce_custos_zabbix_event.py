@@ -573,7 +573,14 @@ def test_painel_serve_assets_modulares_sem_google_fonts():
     assert "fonts.googleapis.com" not in html
     assert "fonts.gstatic.com" not in html
 
-    ordem = ["/static/utils.js", "/static/plantao.js", "/static/quick_panels.js", "/static/app.js"]
+    ordem = [
+        "/static/utils.js",
+        "/static/plantao.js",
+        "/static/filtros_alertas.js",
+        "/static/alertas_feed.js",
+        "/static/quick_panels.js",
+        "/static/app.js",
+    ]
     posicoes = [html.find(src) for src in ordem]
     assert all(p != -1 for p in posicoes)
     assert posicoes == sorted(posicoes)

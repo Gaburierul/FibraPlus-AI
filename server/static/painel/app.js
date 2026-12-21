@@ -52,6 +52,24 @@
     fmtBytes,
     renderMarkdown,
   });
+  const { abrirFiltrosAlertas } = window.NocPainel.createFiltrosAlertas({
+    el,
+    esc,
+    fmtDataCurta,
+  });
+  let abrirQuickPanelRef = null;
+  const { abrirFeedAlertas, fecharFeedAlertas } = window.NocPainel.createAlertasFeed({
+    el,
+    esc,
+    fmtDataCurta,
+    abrirFiltros: () => abrirQuickPanelRef && abrirQuickPanelRef("filtros"),
+    investigarPrompt: (promptTexto) => {
+      fecharQuickPanel();
+      el.inputMensagem.value = promptTexto;
+      el.inputMensagem.dispatchEvent(new Event("input"));
+      el.inputMensagem.focus();
+    },
+  });
   const { fecharQuickPanel, abrirQuickPanel, carregarResumoConsumoBarra } =
     window.NocPainel.createQuickPanels({
       state,
@@ -60,7 +78,11 @@
       fmtBrl,
       fecharSidebarMobile: () => fecharSidebarMobile(),
       carregarRelatoriosPlantao,
+      abrirFiltrosAlertas,
+      abrirFeedAlertas,
+      fecharFeedAlertas,
     });
+  abrirQuickPanelRef = abrirQuickPanel;
 
   function scrollToBottom() {
     el.chatFeed.scrollTop = el.chatFeed.scrollHeight;

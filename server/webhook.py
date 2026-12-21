@@ -44,16 +44,19 @@ from fastapi.responses import JSONResponse
 RAIZ = Path(__file__).resolve().parent.parent
 load_dotenv(RAIZ / ".env")
 
-from clients.mensageiro import enviar_mensagem  # noqa: E402
+from clients.mensageiro import enviar_mensagem_detalhado  # noqa: E402
+from noc.alert_store import AlertStore  # noqa: E402
 from noc.analyzer import ResultadoAnalise, analisar, mensagem_fallback  # noqa: E402  (precisa do .env carregado)
-from noc.correlator import correlacionar  # noqa: E402
+from noc.correlator import ORDEM_CLASSIFICACAO, correlacionar  # noqa: E402
 from noc.debounce import AgrupadorAlertas  # noqa: E402
 from noc.enrich import enriquecer_lote_com_ixc, enriquecer_lote_com_smartolt  # noqa: E402
+from noc.filtros_alertas import GerenciadorFiltrosAlertas, avaliar_alerta  # noqa: E402
 from noc.parser import Alerta  # noqa: E402
 from noc.ravi_event import (chave_evento_ravi, payload_para_alerta_ravi,  # noqa: E402
                             PayloadRaviIgnorado, PayloadRaviInvalido)
+from noc.telegram_format import formatar_mensagem_html  # noqa: E402
 from noc.zabbix_event import (PayloadInvalido, chave_evento, eh_atualizacao,  # noqa: E402
-                              payload_para_alerta, severidade_minima_ok)
+                              payload_para_alerta)
 
 PASTA_LOGS = RAIZ / "logs"
 PASTA_LOGS.mkdir(exist_ok=True)
@@ -163,6 +166,8 @@ if not MODO_TESTE:
 
 _ENVIO_LOCK = threading.Lock()
 MAX_ENVIOS_LOG_BYTES = _int_env("NOC_ENVIOS_MAX_BYTES", 10_485_760, 102_400, 104_857_600)
+alert_store = AlertStore()
+filtros_store = GerenciadorFiltrosAlertas()
 
 
 def _registrar_envio(registro: dict[str, Any]) -> None:
@@ -183,8 +188,13 @@ def _registrar_envio(registro: dict[str, Any]) -> None:
 def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
     """Roda em thread separada: correlator e Gemini fazem I/O bloqueante."""
     origens_lista = sorted({a.origem.strip().upper() for a in alertas if a.origem.strip()})
+    cfg_filtros = filtros_store.obter()
+    incluir_clientes = bool(cfg_filtros.categorias["CLIENTE"].ativo)
+    formato_msg = cfg_filtros.formato_telegram if MENSAGEIRO == "telegram" else "texto"
+    incluir_id = bool(cfg_filtros.incluir_id_alerta)
+
     try:
-        correlacao = correlacionar(alertas, janela_min=10)
+        correlacao = correlacionar(alertas, janela_min=10, incluir_clientes=incluir_clientes)
     except Exception as exc:  # noqa: BLE001
         log.error("Falha ao correlacionar alertas (%s)", type(exc).__name__, exc_info=True)
         correlacao = None
@@ -196,6 +206,7 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
         "clientes_filtrados": correlacao.clientes_filtrados if correlacao is not None else 0,
         "modo_teste": MODO_TESTE,
         "origens": origens_lista,
+        "formato": formato_msg,
     }
     if correlacao is not None and not correlacao.incidentes:
         log.info("Lote sem infraestrutura | origens=%s | alertas de clientes=%d; nada a enviar",
@@ -204,7 +215,16 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
         _registrar_envio(registro)
         return
 
-    if correlacao is not None and IXC_ENRIQUECER_WEBHOOK and correlacao.alertas_clientes:
+    vinculo: dict[str, Any] = {"codigos": [], "vinculados_existentes": [], "reply_to_message_id": None}
+    if correlacao is not None:
+        try:
+            vinculo = alert_store.vincular_correlacao(correlacao)
+            if vinculo["codigos"]:
+                registro["codigos_alerta"] = vinculo["codigos"]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Persistência de IDs #ALT ignorada por erro (%s)", type(exc).__name__)
+
+    if correlacao is not None and IXC_ENRIQUECER_WEBHOOK:
         try:
             logs_ixc = enriquecer_lote_com_ixc(correlacao, limite=IXC_WEBHOOK_LIMITE)
             for msg_ixc in logs_ixc:
@@ -227,11 +247,18 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
     usar_ia_no_lote = USAR_IA and ((MODO_TESTE and IA_NO_TESTE) or (not MODO_TESTE and IA_AUTO_ENVIO))
     if correlacao is not None:
         try:
-            resultado = analisar(correlacao, usar_ia=usar_ia_no_lote)
+            resultado = analisar(
+                correlacao,
+                usar_ia=usar_ia_no_lote,
+                formato=formato_msg,
+                incluir_id=incluir_id,
+            )
         except Exception as exc:  # noqa: BLE001
             log.error("Falha na análise (%s); usando fallback", type(exc).__name__, exc_info=True)
             resultado = ResultadoAnalise(
-                mensagem=mensagem_fallback(correlacao, "falha interna na análise"),
+                mensagem=mensagem_fallback(
+                    correlacao, "falha interna na análise", formato=formato_msg, incluir_id=incluir_id
+                ),
                 origem="fallback",
                 erros=[type(exc).__name__],
             )
@@ -253,15 +280,37 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
     for erro in resultado.erros:
         log.warning("Análise: %s", erro)
 
+    telegram_msg_id: int | None = None
+    reply_id: int | None = (
+        vinculo.get("reply_to_message_id")
+        if (MENSAGEIRO == "telegram" and cfg_filtros.reply_normalizacao)
+        else None
+    )
+
     if MODO_TESTE:
-        log.info("MODO_TESTE — mensagem NÃO enviada (%s, %d caracteres)",
-                 resultado.origem, len(resultado.mensagem))
+        log.info("MODO_TESTE — mensagem NÃO enviada (%s, %d caracteres, ids=%s)",
+                 resultado.origem, len(resultado.mensagem), ",".join(vinculo["codigos"]) or "-")
         registro["acao"] = "teste"
     else:
         try:
-            enviar_mensagem(resultado.mensagem, MENSAGEIRO)
+            parse_mode = "HTML" if (MENSAGEIRO == "telegram" and formato_msg == "html") else None
+            envio = enviar_mensagem_detalhado(
+                resultado.mensagem,
+                MENSAGEIRO,
+                parse_mode=parse_mode,
+                reply_to_message_id=reply_id,
+            )
+            telegram_msg_id = envio.get("message_id")
+            if telegram_msg_id is not None:
+                registro["telegram_message_id"] = telegram_msg_id
+            if reply_id is not None:
+                registro["reply_to_message_id"] = reply_id
             registro["acao"] = f"enviado_{MENSAGEIRO}"
-            log.info("Mensagem enviada via %s ao grupo (%s, %d caracteres)", MENSAGEIRO, resultado.origem, len(resultado.mensagem))
+            log.info(
+                "Mensagem enviada via %s ao grupo (%s, %d caracteres, ids=%s, msg_id=%s)",
+                MENSAGEIRO, resultado.origem, len(resultado.mensagem),
+                ",".join(vinculo["codigos"]) or "-", telegram_msg_id,
+            )
         except Exception as exc:  # noqa: BLE001
             registro["acao"] = "falha_envio"
             registro["erro_envio"] = type(exc).__name__
@@ -272,6 +321,48 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
                 registro["erro_envio_detalhe"] = detalhe
             log.error("Falha ao enviar notificação (%s)%s", type(exc).__name__,
                       f": {detalhe}" if detalhe else "")
+
+    try:
+        if correlacao is not None:
+            ativos_n = sum(len(inc.ativos) for inc in correlacao.incidentes)
+            total_n = len(correlacao.ocorrencias)
+            res_n = max(0, total_n - ativos_n)
+            ativos_cls = [inc.classificacao for inc in correlacao.incidentes if inc.ativos]
+            cls_lote = (
+                min(ativos_cls, key=lambda c: ORDEM_CLASSIFICACAO[c])
+                if ativos_cls
+                else "NORMALIZADO"
+            )
+            html_feed = (
+                resultado.mensagem
+                if formato_msg == "html"
+                else formatar_mensagem_html(
+                    correlacao,
+                    analise=resultado.analise,
+                    incluir_id=incluir_id,
+                )
+            )
+        else:
+            ativos_n, total_n, res_n, cls_lote = len(alertas), len(alertas), 0, "ALERTA"
+            html_feed = ""
+
+        alert_store.registrar_envio(
+            origens=origens_lista,
+            codigos=vinculo["codigos"],
+            codigos_resolvidos=vinculo.get("codigos_resolvidos") or [],
+            acao=str(registro.get("acao") or "desconhecido"),
+            formato=formato_msg,
+            classificacao=cls_lote,
+            total_alertas=total_n,
+            ativos=ativos_n,
+            resolvidos=res_n,
+            telegram_message_id=telegram_msg_id,
+            reply_to_message_id=reply_id,
+            texto=resultado.mensagem,
+            mensagem_html=html_feed,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Falha ao salvar envio no histórico SQLite (%s)", type(exc).__name__)
     _registrar_envio(registro)
 
 
@@ -358,11 +449,24 @@ async def receber_ravi(request: Request, token: str = "", x_webhook_token: str =
 
     try:
         alerta = payload_para_alerta_ravi(payload)
+        cfg_filtros = filtros_store.obter()
+        res_filtro = avaliar_alerta(
+            alerta,
+            cfg_filtros,
+            tem_incidente_aberto=alert_store.tem_incidente_aberto(alerta),
+        )
+        if not res_filtro.permitido:
+            log.info("Ignorado por filtro | origem=RAVI | categoria=%s | motivo=%s",
+                     res_filtro.categoria, res_filtro.motivo)
+            return JSONResponse(
+                {"status": "ignorado", "motivo": res_filtro.motivo, "categoria": res_filtro.categoria},
+                status_code=202,
+            )
         agrupador = AGRUPADORES["RAVI"]
         novo = await agrupador.adicionar(alerta, chave=chave_evento_ravi(payload))
-        log.info("%s | origem=RAVI | estado=%s | severidade=%s | no_lote=%d",
+        log.info("%s | origem=RAVI | estado=%s | severidade=%s | categoria=%s | no_lote=%d",
                  "Recebido" if novo else "Duplicado", alerta.status,
-                 alerta.nivel, agrupador.pendentes)
+                 alerta.nivel, res_filtro.categoria, agrupador.pendentes)
         if not novo:
             return JSONResponse({"status": "duplicado", "alertas_no_lote": agrupador.pendentes}, status_code=202)
         return JSONResponse({"status": "na_fila_ravi", "alertas_no_lote": agrupador.pendentes}, status_code=202)
@@ -389,13 +493,25 @@ async def receber(request: Request, x_webhook_token: str = Header(default="")) -
         log.warning("Payload inválido: %s", exc)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    if not severidade_minima_ok(alerta, SEVERIDADE_MINIMA):
-        return JSONResponse({"status": "ignorado", "motivo": "abaixo da severidade mínima"}, status_code=202)
+    cfg_filtros = filtros_store.obter()
+    res_filtro = avaliar_alerta(
+        alerta,
+        cfg_filtros,
+        tem_incidente_aberto=alert_store.tem_incidente_aberto(alerta),
+        sev_env_minima=SEVERIDADE_MINIMA,
+    )
+    if not res_filtro.permitido:
+        log.info("Ignorado por filtro | origem=ZABBIX | categoria=%s | motivo=%s",
+                 res_filtro.categoria, res_filtro.motivo)
+        return JSONResponse(
+            {"status": "ignorado", "motivo": res_filtro.motivo, "categoria": res_filtro.categoria},
+            status_code=202,
+        )
 
     agrupador = AGRUPADORES["ZABBIX"]
     novo = await agrupador.adicionar(alerta, chave=chave_evento(payload))
-    log.info("%s | origem=ZABBIX | estado=%s | severidade=%s | no_lote=%d",
+    log.info("%s | origem=ZABBIX | estado=%s | severidade=%s | categoria=%s | no_lote=%d",
              "Recebido" if novo else "Duplicado", alerta.status,
-             alerta.nivel, agrupador.pendentes)
+             alerta.nivel, res_filtro.categoria, agrupador.pendentes)
     return JSONResponse({"status": "na_fila" if novo else "duplicado",
                          "alertas_no_lote": agrupador.pendentes}, status_code=202)

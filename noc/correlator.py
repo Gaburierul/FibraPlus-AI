@@ -41,14 +41,20 @@ _TIPOS_GENERICOS = {"SWITCH", "SW", "OLT", "ROUTER", "ROTEADOR", "SERVER", "SERV
 
 _CATEGORIAS: list[tuple[str, re.Pattern]] = [
     ("CLIENTE", re.compile(r"^cliente\b")),
+    (
+        "ONU_PON",
+        re.compile(
+            r"\bonu(?:s)?\b|\bont(?:s)?\b|(?<![a-z])(?:gpon|epon)(?:[-_]?olt)?|pon\s*(?:afetada|restaurada|down|offline)|queda massiva|\bdying\s*gasp\b|\blos\b"
+        ),
+    ),
     ("BGP", re.compile(r"\bbgp\b|established|peer")),
     ("LINK", re.compile(r"link down|operational status")),
     ("OSPF", re.compile(r"\bospf\b|adjacen")),
     ("PPPOE/BNG", re.compile(r"pppoe|sess(oes|ao|ion)s? (pppoe|ativas)|\bbng\b")),
     ("OPTICO", re.compile(r"atenua|rx power|tx power|optic|optica|\bdbm\b|gbic|sfp|transceiver")),
     ("LINK", re.compile(r"interface .* down|\bport\b.*down")),
-    ("DISPONIBILIDADE", re.compile(r"icmp|ping|unreachable|unavailable|indisponi|esta down|is down|sem resposta")),
     ("COLETA/SNMP", re.compile(r"snmp|no data|missing data|nodata|zabbix agent|sem coleta|items have been")),
+    ("DISPONIBILIDADE", re.compile(r"icmp|ping|unreachable|unavailable|indisponi|esta down|is down|sem resposta")),
     ("HARDWARE", re.compile(r"\bcpu\b|memor|temperat|\bfan\b|ventoinha|power supply|fonte|disk|disco|reboot|reinici|uptime")),
     ("CONGESTIONAMENTO", re.compile(r"discard|errors?\b|erros?\b|utiliza|bandwidth|banda|saturac|crc")),
 ]
@@ -161,6 +167,9 @@ class Ocorrencia:
     ultimo_evento: Optional[datetime] = None  # último início/resolução visto no lote
     ativo_no_zabbix: Optional[bool] = None  # preenchido pelo enriquecimento
     origens: list[str] = field(default_factory=list)
+    codigo_alerta: str = ""
+    reply_to_message_id: Optional[int] = None
+    irmaos_abertos: list[str] = field(default_factory=list)
 
     @property
     def peso(self) -> Optional[tuple[int, str]]:
@@ -257,6 +266,8 @@ class Correlacao:
     alertas_clientes: list[Alerta] = field(default_factory=list)
     resumo_ixc: str = ""
     resumo_smartolt: str = ""
+    detalhes_ixc: dict[str, Any] = field(default_factory=dict)
+    detalhes_smartolt: dict[str, Any] = field(default_factory=dict)
     diagnosticos_ixc: list[Any] = field(default_factory=list, repr=False)
 
     @property

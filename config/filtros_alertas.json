@@ -1,0 +1,81 @@
+{
+  "versao": 1,
+  "formato_telegram": "html",
+  "incluir_id_alerta": true,
+  "reply_normalizacao": true,
+  "enviar_normalizacoes_orfas": true,
+  "permitir_severidade_desconhecida": true,
+  "origens": {
+    "ZABBIX": true,
+    "RAVI": true
+  },
+  "severidades": {
+    "0": false,
+    "1": false,
+    "2": true,
+    "3": true,
+    "4": true,
+    "5": true
+  },
+  "severidade_minima_por_origem": {
+    "ZABBIX": null,
+    "RAVI": null
+  },
+  "classificacoes": {
+    "CRITICO": true,
+    "ALERTA": true,
+    "INFORMATIVO": true
+  },
+  "categorias": {
+    "DISPONIBILIDADE": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "LINK": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "BGP": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "OSPF": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "ONU_PON": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "OPTICO": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "CONGESTIONAMENTO": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "PPPOE/BNG": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "HARDWARE": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "COLETA/SNMP": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "OUTROS": {
+      "ativo": true,
+      "severidade_minima": null
+    },
+    "CLIENTE": {
+      "ativo": false,
+      "severidade_minima": null
+    }
+  },
+  "silenciar_equipamentos": [],
+  "silenciar_problemas": []
+}

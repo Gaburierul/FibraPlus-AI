@@ -587,14 +587,19 @@ def test_noc_diagnosticar_cliente_unificado_e_rotas_enriquecidas(monkeypatch):
 
     # Rota /api/rapido/ixc enriquecida com smartolt_onu + /api/rapido/olt-pon com smartolt_olt
     def falso_exec(nome, args):
-        if nome == "ixc_diagnosticar_cliente":
-            return True, json.dumps({"ok": True, "logins": [{"login": "cli.teste"}], "fibra_onus": [{"mac": "ZTEG55556666"}]}), "ok"
-        if nome == "ixc_historico_radius":
-            return True, json.dumps({"sessoes": []}), "ok"
-        if nome == "smartolt_onu":
-            return True, json.dumps({"onus": [{"sn": "ZTEG55556666", "olt_id": "8", "pon": "1/2", "odb": "CTO-05"}]}), "ok"
-        if nome == "smartolt_olts":
-            return True, json.dumps({"pons": [{"olt_id": "8", "pon": "1/2", "causa": "los"}]}), "ok"
+        if nome == "noc_diagnosticar_cliente":
+            return (
+                True,
+                json.dumps({
+                    "ok": True,
+                    "ixc": {"ok": True, "encontrado": True, "status_operacional": "FALHA_TECNICA_OFFLINE", "logins": [{"login": "cli.teste"}], "fibra_onus": [{"mac": "ZTEG55556666"}], "sessoes_radius": []},
+                    "smartolt": {"sn": "ZTEG55556666", "olt_id": "8", "pon": "1/2", "odb": "CTO-05"},
+                    "smartolt_candidatos": [],
+                    "em_outage_pon": {"olt_id": "8", "pon": "1/2", "causa": "los"},
+                    "veredito": {"causa_provavel": "PON_MASSIVA", "escopo": "PON", "confianca": "alta", "resumo_tecnico": "PON em queda."},
+                }),
+                "ok",
+            )
         if nome == "zabbix_resumo_olt_pon":
             return True, json.dumps({"ok": True, "host": "RRP-ESCRITORIO-ZTE-OLT01", "hostid": "101", "totais": {}}), "ok"
         return False, json.dumps({"ok": False}), "err"

@@ -172,6 +172,9 @@ Você não decide nem altera a classificação.
   sem misturar incidentes independentes na mesma frase.
 - Considere sequência temporal e camadas físicas/ópticas, enlace, roteamento e serviços. Falha de
   coleta após perda de rota pode ser consequência, não causa.
+- Quando `enriquecimento_smartolt` ou `enriquecimento_ixc` estiverem presentes no JSON, utilize esses
+  fatos (ex.: predomínio de energia vs LOS na PON, OLT em bateria/temperatura alta/reboot recente,
+  falha técnica vs bloqueio administrativo ou O.S. aberta) para tornar a hipótese precisa.
 - Se os dados forem insuficientes, diga que a causa é inconclusiva e use confiança "baixa".
 - Não recomende mitigação, comandos, mudanças de configuração nem deslocamento de equipes.
 - Em `evidencias`, copie literalmente até seis valores curtos de equipamento, problema, IP ou site
@@ -325,13 +328,27 @@ def _montar_entrada(correlacao: Correlacao) -> tuple[str, list[str], dict[str, s
             "camada, estado e horário. A análise não recebeu todos os eventos."
         )
 
-    payload = {
+    payload: dict[str, object] = {
         "incidentes": incidentes,
         "total_ocorrencias_lote": total,
         "limite_ocorrencias_ia": MAX_OCORRENCIAS_IA,
         "alertas_de_clientes_filtrados": correlacao.clientes_filtrados,
         "observacoes_do_pre_processamento": correlacao.observacoes,
     }
+    resumo_ixc = (getattr(correlacao, "resumo_ixc", "") or "").strip()
+    detalhes_ixc = getattr(correlacao, "detalhes_ixc", None) or {}
+    if resumo_ixc or detalhes_ixc:
+        payload["enriquecimento_ixc"] = {
+            "resumo": resumo_ixc,
+            **({"detalhes": detalhes_ixc} if detalhes_ixc else {}),
+        }
+    resumo_so = (getattr(correlacao, "resumo_smartolt", "") or "").strip()
+    detalhes_so = getattr(correlacao, "detalhes_smartolt", None) or {}
+    if resumo_so or detalhes_so:
+        payload["enriquecimento_smartolt"] = {
+            "resumo": resumo_so,
+            **({"detalhes": detalhes_so} if detalhes_so else {}),
+        }
     if NOC_AI_REDACT_DATA:
         aliases = _pseudonimizar_payload(payload)
         avisos.append("Identificadores estruturados foram pseudonimizados antes da chamada Gemini.")
@@ -595,12 +612,14 @@ def _duracao_ocorrencia(ocorrencia) -> str:
     return ""
 
 
-def _bloco_ocorrencia_unica(ocorrencia) -> list[str]:
+def _bloco_ocorrencia_unica(ocorrencia, *, incluir_id: bool = True) -> list[str]:
     estado_emoji = {"ATIVO": "🔴", "OSCILANDO": "🟠", "RESOLVIDO": "🟢"}
     equipamento = _texto_seguro(ocorrencia.equipamento, 100) or "Equipamento desconhecido"
     problema = _problema_para_exibicao(ocorrencia.problema) or "Problema sem descrição"
 
     linhas: list[str] = []
+    if incluir_id and getattr(ocorrencia, "codigo_alerta", ""):
+        linhas.append(f"ID: #{ocorrencia.codigo_alerta}")
     if ocorrencia.estado == "OSCILANDO" or ocorrencia.vezes > 1:
         estado = estado_emoji.get(ocorrencia.estado, "⚪")
         linhas.append(f"Status: {estado} {ocorrencia.estado} ({ocorrencia.vezes}x no lote)")
@@ -630,7 +649,7 @@ def _bloco_ocorrencia_unica(ocorrencia) -> list[str]:
     return linhas
 
 
-def _linha_incidente(inc: Incidente, numero: int) -> list[str]:
+def _linha_incidente(inc: Incidente, numero: int, *, incluir_id: bool = True) -> list[str]:
     if inc.inicio:
         horario = inc.inicio.strftime("%d/%m %H:%M:%S")
         if inc.fim and inc.fim != inc.inicio:
@@ -671,8 +690,9 @@ def _linha_incidente(inc: Incidente, numero: int) -> list[str]:
             meta_partes.append(f"duração {dur}")
         meta_str = f" ({' · '.join(meta_partes)})" if meta_partes else ""
 
+        id_txt = f" #{ocorrencia.codigo_alerta}" if (incluir_id and getattr(ocorrencia, "codigo_alerta", "")) else ""
         linha = (
-            f"• {estado} {ocorrencia.estado} | {equipamento}{ip_txt}{vezes_txt}{peso_txt}\n"
+            f"• {estado} {ocorrencia.estado}{id_txt} | {equipamento}{ip_txt}{vezes_txt}{peso_txt}\n"
             f"  {problema}{meta_str}"
         )
         linhas.append(linha)
@@ -708,7 +728,13 @@ def _bloco_ia(analise: Optional[AnaliseNOC], motivo: str) -> list[str]:
 
 
 def _mensagem_deterministica(correlacao: Correlacao, analise: Optional[AnaliseNOC] = None,
-                             motivo: str = "") -> str:
+                             motivo: str = "", *, formato: str = "texto",
+                             incluir_id: bool = True) -> str:
+    if formato == "html":
+        from noc.telegram_format import formatar_mensagem_html
+
+        return formatar_mensagem_html(correlacao, analise=analise, motivo=motivo, incluir_id=incluir_id)
+
     if not correlacao.incidentes:
         return "✅ NORMALIZADO — nenhum alerta de infraestrutura no lote analisado."
 
@@ -741,10 +767,10 @@ def _mensagem_deterministica(correlacao: Correlacao, analise: Optional[AnaliseNO
         linhas.append(f"Clientes: {correlacao.clientes_filtrados} {rotulo_clientes}")
     resumo_ixc = getattr(correlacao, "resumo_ixc", "").strip()
     if resumo_ixc:
-        linhas.append(_texto_seguro(resumo_ixc, 340))
+        linhas.append(_texto_seguro(resumo_ixc, 480))
     resumo_smartolt = getattr(correlacao, "resumo_smartolt", "").strip()
     if resumo_smartolt:
-        linhas.append(_texto_seguro(resumo_smartolt, 340))
+        linhas.append(_texto_seguro(resumo_smartolt, 480))
 
     hipoteses_mapa: dict[int, HipoteseGrupo] = {}
     if analise and analise.hipoteses_por_grupo:
@@ -763,7 +789,7 @@ def _mensagem_deterministica(correlacao: Correlacao, analise: Optional[AnaliseNO
 
     if total_ocorrencias == 1:
         linhas.append("")
-        linhas.extend(_bloco_ocorrencia_unica(incidentes[0].ocorrencias[0]))
+        linhas.extend(_bloco_ocorrencia_unica(incidentes[0].ocorrencias[0], incluir_id=incluir_id))
         if bloco_ia:
             linhas.append("")
             linhas.extend(bloco_ia)
@@ -786,7 +812,7 @@ def _mensagem_deterministica(correlacao: Correlacao, analise: Optional[AnaliseNO
 
     grupos_preparados: list[tuple[str, list[str]]] = []
     for indice, inc in enumerate(incidentes, start=1):
-        bloco = _linha_incidente(inc, indice if num_grupos > 1 else 0)
+        bloco = _linha_incidente(inc, indice if num_grupos > 1 else 0, incluir_id=incluir_id)
         cabecalho_inc = bloco[0]
         if usar_hipotese_por_grupo and inc.id in hipoteses_mapa:
             hg = hipoteses_mapa[inc.id]
@@ -844,22 +870,38 @@ def _mensagem_deterministica(correlacao: Correlacao, analise: Optional[AnaliseNO
     return _limitar_mensagem("\n".join(linhas))
 
 
-def mensagem_fallback(correlacao: Correlacao, motivo: str = "") -> str:
-    return _mensagem_deterministica(correlacao, motivo=motivo)
+def mensagem_fallback(correlacao: Correlacao, motivo: str = "", *,
+                      formato: str = "texto", incluir_id: bool = True) -> str:
+    return _mensagem_deterministica(correlacao, motivo=motivo, formato=formato, incluir_id=incluir_id)
 
 
 def analisar(correlacao: Correlacao, usar_ia: bool = True, modelo: str = MODELO_PADRAO,
-             thinking: str = THINKING_PADRAO) -> ResultadoAnalise:
+             thinking: str = THINKING_PADRAO, *, formato: str = "texto",
+             incluir_id: bool = True) -> ResultadoAnalise:
     if not correlacao.incidentes:
-        return ResultadoAnalise(mensagem=mensagem_fallback(correlacao), origem="fallback")
+        return ResultadoAnalise(
+            mensagem=mensagem_fallback(correlacao, formato=formato, incluir_id=incluir_id),
+            origem="fallback",
+        )
     if not usar_ia:
-        return ResultadoAnalise(mensagem=mensagem_fallback(correlacao), origem="fallback")
+        return ResultadoAnalise(
+            mensagem=mensagem_fallback(correlacao, formato=formato, incluir_id=incluir_id),
+            origem="fallback",
+        )
     if not os.getenv("GEMINI_API_KEY", "").strip():
         motivo = "GEMINI_API_KEY ausente"
-        return ResultadoAnalise(mensagem=mensagem_fallback(correlacao, motivo), origem="fallback", erros=[motivo])
+        return ResultadoAnalise(
+            mensagem=mensagem_fallback(correlacao, motivo, formato=formato, incluir_id=incluir_id),
+            origem="fallback",
+            erros=[motivo],
+        )
     if thinking not in THINKING_NIVEIS:
         motivo = f"Nível de thinking inválido: {thinking!r}"
-        return ResultadoAnalise(mensagem=mensagem_fallback(correlacao, motivo), origem="fallback", erros=[motivo])
+        return ResultadoAnalise(
+            mensagem=mensagem_fallback(correlacao, motivo, formato=formato, incluir_id=incluir_id),
+            origem="fallback",
+            erros=[motivo],
+        )
 
     avisos_info: list[str] = []
     erros_reais: list[str] = []
@@ -881,16 +923,23 @@ def analisar(correlacao: Correlacao, usar_ia: bool = True, modelo: str = MODELO_
             for item in exc.errors()[:2]
         ]
         return ResultadoAnalise(
-            mensagem=mensagem_fallback(correlacao, motivo), origem="fallback",
+            mensagem=mensagem_fallback(correlacao, motivo, formato=formato, incluir_id=incluir_id),
+            origem="fallback",
             erros=erros_reais + ([f"{motivo}: {', '.join(detalhes)}"] if detalhes else [motivo]),
             avisos=avisos_info,
         )
     except Exception as exc:  # noqa: BLE001 - falha da IA nunca bloqueia o resumo de alertas
         codigo = getattr(exc, "code", None) or getattr(exc, "status_code", None)
         motivo = f"{type(exc).__name__}" + (f" (HTTP {codigo})" if codigo else "")
-        return ResultadoAnalise(mensagem=mensagem_fallback(correlacao, motivo), origem="fallback",
-                                erros=erros_reais + [motivo], avisos=avisos_info)
+        return ResultadoAnalise(
+            mensagem=mensagem_fallback(correlacao, motivo, formato=formato, incluir_id=incluir_id),
+            origem="fallback",
+            erros=erros_reais + [motivo],
+            avisos=avisos_info,
+        )
 
-    mensagem = _mensagem_deterministica(correlacao, analise=analise)
+    mensagem = _mensagem_deterministica(
+        correlacao, analise=analise, formato=formato, incluir_id=incluir_id
+    )
     return ResultadoAnalise(mensagem=mensagem, origem="ia", analise=analise,
                             tokens=_extrair_tokens(interaction), erros=erros_reais, avisos=avisos_info)

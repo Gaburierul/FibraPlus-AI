@@ -7,7 +7,9 @@ Variáveis de ambiente (.env):
 """
 from __future__ import annotations
 
+import html
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -48,14 +50,21 @@ class TelegramClient:
     def __repr__(self) -> str:
         return f"TelegramClient(timeout={self.timeout:g})"
 
-    def enviar_texto(self, destino: str, texto: str, tentativas: int = 3) -> dict[str, Any]:
+    def enviar_texto(
+        self,
+        destino: str,
+        texto: str,
+        tentativas: int = 3,
+        *,
+        parse_mode: Optional[str] = None,
+        reply_to_message_id: Optional[int] = None,
+        fallback_texto_puro: bool = True,
+    ) -> dict[str, Any]:
         """Envia texto; repete 429 e falhas de conexão, nunca timeouts de leitura.
 
-        Falha de conexão (DNS, recusa, timeout ao conectar) quase sempre ocorre antes
-        de a requisição chegar ao Telegram; em casos raros de queda de socket após o
-        envio do request (ConnectionResetError), pode gerar duplicata — trade-off
-        intencional em alerta operacional onde perder o alerta é pior que duplicá-lo.
-        Timeout de leitura é ambíguo (a mensagem pode ter sido entregue) e não é repetido.
+        Aceita ``parse_mode`` ("HTML" ou "MarkdownV2") e ``reply_to_message_id``.
+        Se o Telegram recusar marcação com HTTP 400 e ``fallback_texto_puro=True``,
+        reenvia automaticamente em texto puro para nunca perder um alerta operacional.
         """
         if not isinstance(destino, str) or not destino.strip():
             raise TelegramErro("Destino vazio ou inválido.")
@@ -65,12 +74,23 @@ class TelegramClient:
             raise TelegramErro("Mensagem excede o limite de 4096 caracteres do Telegram.")
         if not 1 <= tentativas <= 5:
             raise TelegramErro("tentativas deve estar entre 1 e 5.")
+        if parse_mode is not None and parse_mode not in {"HTML", "MarkdownV2"}:
+            raise TelegramErro("parse_mode deve ser 'HTML', 'MarkdownV2' ou None.")
+        if reply_to_message_id is not None:
+            if isinstance(reply_to_message_id, bool) or not isinstance(reply_to_message_id, int) or reply_to_message_id <= 0:
+                raise TelegramErro("reply_to_message_id deve ser um inteiro positivo.")
+
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-        payload = {
+        payload: dict[str, Any] = {
             "chat_id": destino,
             "text": texto,
         }
-        
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        if reply_to_message_id is not None:
+            payload["reply_to_message_id"] = reply_to_message_id
+            payload["allow_sending_without_reply"] = True
+
         for tentativa in range(1, tentativas + 1):
             try:
                 resp = self._session.post(url, json=payload, timeout=self.timeout)
@@ -96,12 +116,26 @@ class TelegramClient:
                     if isinstance(dados, dict) and dados.get("ok") is True:
                         return dados
                     raise TelegramErro("Telegram não confirmou o envio.")
+                if resp.status_code == 400 and parse_mode and fallback_texto_puro:
+                    texto_limpo = _remover_tags_html(texto)[:4096].strip() or "Alerta NOC"
+                    return self.enviar_texto(
+                        destino,
+                        texto_limpo,
+                        tentativas=1,
+                        parse_mode=None,
+                        reply_to_message_id=reply_to_message_id,
+                        fallback_texto_puro=False,
+                    )
                 if resp.status_code != 429:
                     raise TelegramErro(f"Telegram recusou o envio (HTTP {resp.status_code}).")
                 if tentativa >= tentativas:
                     raise TelegramErro("Telegram limitou o envio (HTTP 429); tentativas esgotadas.")
                 _aguardar_429(resp.headers.get("Retry-After"), tentativa)
         raise TelegramErro("Telegram não confirmou o envio.")
+
+
+def _remover_tags_html(texto: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", texto or ""))
 
 
 def _aguardar_429(retry_after: Optional[str], tentativa: int) -> None:

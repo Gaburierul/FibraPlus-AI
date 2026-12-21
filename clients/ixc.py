@@ -19,6 +19,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -230,6 +231,10 @@ class DiagnosticoIXC:
     contratos: list[dict[str, Any]] = field(default_factory=list)
     clientes: list[dict[str, Any]] = field(default_factory=list)
     chamados_abertos: list[dict[str, Any]] = field(default_factory=list)
+    chamados_recentes_fechados: list[dict[str, Any]] = field(default_factory=list)
+    sessoes_radius: list[dict[str, Any]] = field(default_factory=list)
+    analise_estabilidade: dict[str, Any] = field(default_factory=dict)
+    qualidade_optica: dict[str, Any] = field(default_factory=dict)
     avisos: list[str] = field(default_factory=list)
 
     @property
@@ -253,6 +258,10 @@ class DiagnosticoIXC:
             "contratos": self.contratos,
             "clientes": self.clientes,
             "chamados_abertos": self.chamados_abertos,
+            "chamados_recentes_fechados": self.chamados_recentes_fechados,
+            "sessoes_radius": self.sessoes_radius,
+            "analise_estabilidade": self.analise_estabilidade,
+            "qualidade_optica": self.qualidade_optica,
             "avisos": self.avisos,
         }
 
@@ -501,6 +510,20 @@ class IXCClient:
             raise
         return res[0] if res else None
 
+    def _buscar_chamados_cliente(
+        self,
+        *,
+        id_cliente: str | None = None,
+        id_login: str | None = None,
+        rp: int = 20,
+    ) -> list[dict[str, Any]]:
+        registros: list[dict[str, Any]] = []
+        if id_login and id_login != "0":
+            registros = self.listar("su_oss_chamado", "id_login", id_login, oper="=", rp=rp)
+        if not registros and id_cliente and id_cliente != "0":
+            registros = self.listar("su_oss_chamado", "id_cliente", id_cliente, oper="=", rp=rp)
+        return registros
+
     def buscar_chamados_abertos(
         self,
         *,
@@ -509,11 +532,7 @@ class IXCClient:
         rp: int = 20,
     ) -> list[dict[str, Any]]:
         """Retorna apenas O.S. não finalizadas (``status != 'F'``) do cliente/login."""
-        registros: list[dict[str, Any]] = []
-        if id_login and id_login != "0":
-            registros = self.listar("su_oss_chamado", "id_login", id_login, oper="=", rp=rp)
-        if not registros and id_cliente and id_cliente != "0":
-            registros = self.listar("su_oss_chamado", "id_cliente", id_cliente, oper="=", rp=rp)
+        registros = self._buscar_chamados_cliente(id_cliente=id_cliente, id_login=id_login, rp=rp)
         return [r for r in registros if r.get("status", "").upper() not in {"F", ""}]
 
     def buscar_sessoes_radius(
@@ -600,7 +619,13 @@ class IXCClient:
             registros = [r for r in registros if r.get("status", "").upper() == alvo]
         return registros
 
-    def diagnosticar(self, termo: str) -> DiagnosticoIXC:
+    def diagnosticar(
+        self,
+        termo: str,
+        *,
+        incluir_radacct: bool = True,
+        incluir_reincidencia: bool = True,
+    ) -> DiagnosticoIXC:
         """Executa o pipeline completo de correlação de um login/MAC/serial/ID no IXC."""
         # Se vier no formato do alerta do Zabbix ("Cliente: login -> Esta down : -80"), extrai o login
         termo_limpo = extrair_termo_busca(termo)
@@ -727,7 +752,8 @@ class IXCClient:
                 except IXCErro as exc:
                     diag.avisos.append(str(exc))
 
-        # 4. Busca dados básicos não sensíveis do cliente (opcional) e Ordens de Serviço abertas
+        # 4. Busca dados básicos não sensíveis do cliente (opcional) e Ordens de Serviço (abertas + fechadas recentes)
+        limite_reincidencia = datetime.now() - timedelta(days=14)
         for cid in sorted(ids_clientes)[:2]:
             if not any(c.get("id") == cid for c in diag.clientes):
                 try:
@@ -737,13 +763,140 @@ class IXCClient:
                 except IXCErro as exc:
                     diag.avisos.append(str(exc))
             try:
-                diag.chamados_abertos.extend(self.buscar_chamados_abertos(id_cliente=cid))
+                todos_ch = self._buscar_chamados_cliente(id_cliente=cid, rp=20)
+                for ch in todos_ch:
+                    st_ch = ch.get("status", "").upper()
+                    if st_ch not in {"F", ""}:
+                        diag.chamados_abertos.append(ch)
+                    elif st_ch == "F" and incluir_reincidencia:
+                        dt_ch = _parse_dt_ixc(ch.get("data_fechamento") or ch.get("data_abertura") or "")
+                        if dt_ch is None or dt_ch >= limite_reincidencia:
+                            diag.chamados_recentes_fechados.append(ch)
             except IXCErro as exc:
                 diag.avisos.append(str(exc))
+        diag.chamados_recentes_fechados = diag.chamados_recentes_fechados[:5]
 
+        # 5. Histórico Radius (radacct) para detectar flapping, duração média e causa de desconexão
+        if incluir_radacct and diag.logins:
+            login_prim = str(diag.logins[0].get("login") or "").strip()
+            if login_prim:
+                try:
+                    diag.sessoes_radius = self.buscar_sessoes_radius(username=login_prim, rp=12)
+                except Exception as exc:  # noqa: BLE001
+                    diag.avisos.append(f"Histórico Radius indisponível ({type(exc).__name__}).")
+
+        diag.qualidade_optica = _avaliar_qualidade_optica(diag.fibra_onus)
+        diag.analise_estabilidade = _analisar_estabilidade_radius(
+            diag.sessoes_radius,
+            diag.chamados_recentes_fechados,
+        )
         diag.encontrado = bool(diag.logins or diag.fibra_onus or diag.contratos or diag.clientes)
         diag.status_operacional, diag.resumo = _classificar_diagnostico(diag)
         return diag
+
+
+_DBM_VAL_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
+
+
+def _parse_float_dbm(valor: Any) -> float | None:
+    if isinstance(valor, (int, float)):
+        v = float(valor)
+        return v if v != 0.0 else None
+    texto = str(valor or "").strip()
+    if not texto or texto in {"-", "?", "0", "N/A", "0.0", "0.00"}:
+        return None
+    m = _DBM_VAL_RE.search(texto)
+    if not m:
+        return None
+    try:
+        v = float(m.group(0).replace(",", "."))
+        return v if -60.0 <= v <= 10.0 and v != 0.0 else None
+    except ValueError:
+        return None
+
+
+def _parse_dt_ixc(valor: str) -> datetime | None:
+    texto = (valor or "").strip()
+    if not texto or texto.startswith("0000-00-00"):
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(texto[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _avaliar_qualidade_optica(fibra_onus: list[dict[str, Any]]) -> dict[str, Any]:
+    rx_val: float | None = None
+    tx_val: float | None = None
+    for f in fibra_onus or []:
+        if not isinstance(f, dict):
+            continue
+        if rx_val is None:
+            rx_val = _parse_float_dbm(f.get("sinal_rx"))
+        if tx_val is None:
+            tx_val = _parse_float_dbm(f.get("sinal_tx"))
+        if rx_val is not None:
+            break
+    if rx_val is None:
+        return {"rx_dbm": None, "tx_dbm": tx_val, "nivel": "DESCONHECIDO", "motivo": ""}
+    if rx_val <= -28.0:
+        return {"rx_dbm": rx_val, "tx_dbm": tx_val, "nivel": "CRITICO", "motivo": f"RX crítico ({rx_val:.2f} dBm <= -28 dBm)"}
+    if rx_val >= -7.0:
+        return {"rx_dbm": rx_val, "tx_dbm": tx_val, "nivel": "CRITICO", "motivo": f"RX saturado ({rx_val:.2f} dBm >= -7 dBm)"}
+    if rx_val <= -25.0:
+        return {"rx_dbm": rx_val, "tx_dbm": tx_val, "nivel": "ALERTA", "motivo": f"RX em atenção ({rx_val:.2f} dBm)"}
+    return {"rx_dbm": rx_val, "tx_dbm": tx_val, "nivel": "NORMAL", "motivo": f"RX normal ({rx_val:.2f} dBm)"}
+
+
+def _analisar_estabilidade_radius(
+    sessoes: list[dict[str, Any]],
+    chamados_fechados: list[dict[str, Any]],
+    *,
+    agora: datetime | None = None,
+) -> dict[str, Any]:
+    ref = agora or datetime.now()
+    quedas_2h = 0
+    quedas_24h = 0
+    causas: dict[str, int] = {}
+    ultima_causa = ""
+    duracoes_s: list[int] = []
+
+    for s in sessoes or []:
+        if not isinstance(s, dict):
+            continue
+        stop_dt = _parse_dt_ixc(str(s.get("acctstoptime") or ""))
+        causa = str(s.get("acctterminatecause") or "").strip()
+        if stop_dt is not None:
+            idade_s = (ref - stop_dt).total_seconds()
+            if -300 <= idade_s <= 86400:
+                quedas_24h += 1
+            if -300 <= idade_s <= 7200:
+                quedas_2h += 1
+            if causa and causa not in {"-", "?"}:
+                if not ultima_causa:
+                    ultima_causa = causa
+                causas[causa] = causas.get(causa, 0) + 1
+        try:
+            dur = int(str(s.get("acctsessiontime") or "").strip())
+            if dur >= 0:
+                duracoes_s.append(dur)
+        except ValueError:
+            pass
+
+    flapping = quedas_2h >= 3 or quedas_24h >= 6
+    media_min = round(sum(duracoes_s) / len(duracoes_s) / 60.0, 1) if duracoes_s else None
+    return {
+        "sessoes_analisadas": len(sessoes or []),
+        "quedas_2h": quedas_2h,
+        "quedas_24h": quedas_24h,
+        "flapping": flapping,
+        "ultima_causa_desconexao": ultima_causa,
+        "causas_desconexao": causas,
+        "tempo_medio_sessao_min": media_min,
+        "reincidencia_os_14d": len(chamados_fechados or []),
+    }
 
 
 def _contrato_bloqueado(ct: dict[str, Any]) -> bool:
@@ -803,28 +956,64 @@ def _classificar_diagnostico(diag: DiagnosticoIXC) -> tuple[str, str]:
         "contrato ativo e liberado" if candidatos else "situação do contrato não verificada"
     )
 
-    # 4. Verifica status de conexão técnica
+    # 4. Verifica status de conexão técnica (incluindo estabilidade radacct e qualidade óptica)
+    est = diag.analise_estabilidade or {}
+    opt = diag.qualidade_optica or {}
     if diag.logins and not online:
         lg = diag.logins[0]
-        onu_info = ""
+        extras: list[str] = []
         if diag.fibra_onus:
             f = diag.fibra_onus[0]
             rx = f.get("sinal_rx") or "?"
-            causa = f.get("causa_ultima_queda") or lg.get("motivo_desconexao") or "sem causa registrada"
-            onu_info = f" | RX no IXC: {rx} dBm | Última queda: {causa}"
+            causa = (
+                f.get("causa_ultima_queda")
+                or est.get("ultima_causa_desconexao")
+                or lg.get("motivo_desconexao")
+                or "sem causa registrada"
+            )
+            extras.append(f"RX no IXC: {rx} dBm")
+            extras.append(f"Última queda: {causa}")
+        elif est.get("ultima_causa_desconexao"):
+            extras.append(f"Causa Radius: {est['ultima_causa_desconexao']}")
+        if est.get("flapping"):
+            extras.append(f"flapping ({est.get('quedas_24h', 0)} quedas/24h)")
+        if est.get("reincidencia_os_14d"):
+            extras.append(f"{est['reincidencia_os_14d']} O.S. encerrada(s) nos últimos 14d")
+        sufixo = f" | {' | '.join(extras)}" if extras else ""
         return (
             "FALHA_TECNICA_OFFLINE",
-            f"Login '{lg.get('login', '?')}' está OFFLINE no Radius ({texto_contrato}){onu_info}.",
+            f"Login '{lg.get('login', '?')}' está OFFLINE no Radius ({texto_contrato}){sufixo}.",
         )
 
     if online:
         lg = next(item for item in diag.logins if item.get("online", "").upper() == "S")
-        rx_str = ""
-        if diag.fibra_onus and diag.fibra_onus[0].get("sinal_rx"):
-            rx_str = f" | RX: {diag.fibra_onus[0]['sinal_rx']} dBm"
+        rx_str = f" | RX: {diag.fibra_onus[0]['sinal_rx']} dBm" if (diag.fibra_onus and diag.fibra_onus[0].get("sinal_rx")) else ""
+        reinc = f" | {est['reincidencia_os_14d']} O.S. recente(s) nos últimos 14d" if est.get("reincidencia_os_14d") else ""
+        if opt.get("nivel") == "CRITICO":
+            return (
+                "ONLINE_SINAL_DEGRADADO",
+                f"Login '{lg.get('login', '?')}' ONLINE com {opt.get('motivo', 'sinal óptico crítico')} "
+                f"(IP {lg.get('ip') or '?'}); {texto_contrato}{reinc}.",
+            )
+        if est.get("flapping"):
+            causa_rad = f", causa: {est['ultima_causa_desconexao']}" if est.get("ultima_causa_desconexao") else ""
+            return (
+                "ONLINE_INSTAVEL",
+                f"Login '{lg.get('login', '?')}' ONLINE porém INSTÁVEL ({est.get('quedas_2h', 0)} quedas/2h, "
+                f"{est.get('quedas_24h', 0)} quedas/24h{causa_rad}{rx_str}); {texto_contrato}{reinc}.",
+            )
+        if diag.chamados_abertos:
+            ch = diag.chamados_abertos[0]
+            st_ch = STATUS_CHAMADO.get(ch.get("status", "").upper(), ch.get("status", "Aberto"))
+            return (
+                "ONLINE_COM_OS",
+                f"Login '{lg.get('login', '?')}' ONLINE (IP {lg.get('ip') or '?'}{rx_str}) com O.S. #{ch.get('id', '?')} "
+                f"em aberto ({st_ch}: {ch.get('titulo') or 'sem título'}){reinc}.",
+            )
+        alerta_opt = f" | {opt['motivo']}" if opt.get("nivel") == "ALERTA" else ""
         return (
             "ONLINE_NORMAL",
-            f"Login '{lg.get('login', '?')}' ONLINE (IP {lg.get('ip') or '?'}{rx_str}); {texto_contrato}.",
+            f"Login '{lg.get('login', '?')}' ONLINE (IP {lg.get('ip') or '?'}{rx_str}{alerta_opt}); {texto_contrato}{reinc}.",
         )
 
     return "CADASTRO_LOCALIZADO", f"Registro localizado para '{diag.termo_buscado}'."

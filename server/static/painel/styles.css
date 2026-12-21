@@ -1614,3 +1614,331 @@ table.noc-table td.mono {
   margin-top: 3px;
   text-transform: none;
 }
+
+/* Painel de Filtros Telegram */
+.quick-btn-wide {
+  grid-column: 1 / -1;
+}
+
+.flt-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.flt-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 12px 14px;
+}
+
+.flt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.flt-card-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.flt-quick-links {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.flt-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.flt-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flt-row-item,
+.flt-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.flt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.flt-check input[type="checkbox"],
+.flt-check-card input[type="checkbox"] {
+  accent-color: var(--primary);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.flt-sev-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.flt-check-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.flt-check-card.is-on,
+.flt-cat-card.is-on {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.flt-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.flt-cat-card {
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.flt-cat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.flt-mini-select {
+  font-size: 11.5px;
+  padding: 3px 6px;
+}
+
+.flt-desc {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.flt-subrow {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.flt-inline-checks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.flt-textarea-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.flt-textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 7px 9px;
+}
+
+.flt-ok-banner {
+  padding: 8px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--ok);
+  background: rgba(16, 185, 129, 0.1);
+  color: var(--ok);
+  font-size: 12.5px;
+}
+
+.flt-warn-banner {
+  padding: 8px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--warn, #d97706);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.flt-conflict-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  .flt-grid-2,
+  .flt-sev-grid,
+  .flt-cat-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Feed de Alertas ao Vivo (espelho Telegram HTML) */
+.tg-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tg-alert-card {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--primary);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tg-card-critico {
+  border-left-color: var(--danger);
+}
+
+.tg-card-alerta {
+  border-left-color: var(--warn, #d97706);
+}
+
+.tg-card-info {
+  border-left-color: var(--primary);
+}
+
+.tg-card-ok {
+  border-left-color: var(--ok);
+}
+
+.tg-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tg-alert-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.tg-reply-strip {
+  padding: 5px 9px;
+  border-left: 3px solid var(--primary);
+  background: var(--surface-subtle);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tg-alert-body {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.tg-alert-foot {
+  font-size: 11.5px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.tg-quote {
+  margin: 7px 0 2px;
+  padding: 7px 10px;
+  border-left: 3px solid var(--primary);
+  background: var(--surface-subtle);
+  border-radius: 0 6px 6px 0;
+  font-size: 12.5px;
+}
+
+.tg-quote-exp {
+  border-left-style: dashed;
+}
+
+.tg-code {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.tg-code:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.tg-code.copied {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.tg-hashtag {
+  border: none;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.tg-hashtag:hover {
+  text-decoration: underline;
+}

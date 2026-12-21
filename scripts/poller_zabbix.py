@@ -29,6 +29,10 @@ sys.path.insert(0, str(RAIZ))
 load_dotenv(RAIZ / ".env")
 
 from clients.zabbix import ZabbixClient  # noqa: E402
+from noc.filtros_alertas import (  # noqa: E402
+    GerenciadorFiltrosAlertas,
+    severidade_minima_efetiva_origem,
+)
 from noc.zabbix_event import payload_para_alerta  # noqa: E402
 
 LOG = logging.getLogger("noc.zabbix_poller")
@@ -372,13 +376,25 @@ def main() -> int:
         LOG.info("Limpeza inicial do estado SQLite: %d problema(s) órfão(s) removido(s)", removidos_init)
     ultima_limpeza_ts = time.monotonic()
     http_session = requests.Session()
-    LOG.info("Polling iniciado | intervalo=%ss | severidade mínima=%s | cursor=%s",
+    filtros_mgr = GerenciadorFiltrosAlertas()
+    sev_anterior: int | None = None
+    LOG.info("Polling iniciado | intervalo=%ss | severidade mínima base=%s | cursor=%s",
              args.intervalo, args.severidade_minima, estado.obter("ultimo_eventid") or "backfill")
     try:
         while True:
             try:
+                sev_efetiva = args.severidade_minima
+                if filtros_mgr.caminho.exists():
+                    sev_din = severidade_minima_efetiva_origem(filtros_mgr.obter(), "ZABBIX")
+                    if sev_din is not None:
+                        sev_efetiva = sev_din
+                if sev_anterior is not None and sev_efetiva != sev_anterior:
+                    LOG.info("Severidade mínima do poller atualizada via hot-reload: %s -> %s",
+                             sev_anterior, sev_efetiva)
+                sev_anterior = sev_efetiva
+
                 enviados, ignorados, pagina_cheia = processar_pagina(
-                    client, estado, args.url, token, args.limite, args.severidade_minima,
+                    client, estado, args.url, token, args.limite, sev_efetiva,
                     http_session=http_session,
                 )
                 LOG.info("Consulta concluída | encaminhados=%d | ignorados=%d",
