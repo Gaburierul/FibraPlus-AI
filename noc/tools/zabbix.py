@@ -173,7 +173,11 @@ def _tool_zabbix_problemas_ativos(args: dict[str, Any]) -> dict[str, Any]:
         grupos_por_host=grupos_mapa,
     )
     grupos = agrupar(selecionados)
-    grupos.sort(key=lambda g: (-g.severidade, -g.ultimo.clock))
+    ordenar = str(args.get("ordenar") or ("horario" if escopo == "todos" else "severidade")).strip().lower()
+    if ordenar == "horario":
+        grupos.sort(key=lambda g: (-g.ultimo.clock, -g.severidade))
+    else:
+        grupos.sort(key=lambda g: (-g.severidade, -g.ultimo.clock))
 
     infra_total = sum(1 for g in grupos if not g.eh_cliente)
     clientes_total = sum(1 for g in grupos if g.eh_cliente)
@@ -185,6 +189,7 @@ def _tool_zabbix_problemas_ativos(args: dict[str, Any]) -> dict[str, Any]:
             "severidade": SEVERIDADES.get(g.severidade, str(g.severidade)),
             "severidade_num": g.severidade,
             "tipo": "cliente" if g.eh_cliente else "infra",
+            "clock": g.ultimo.clock,
             "desde": g.ultimo.horario.strftime("%d/%m/%Y %H:%M:%S"),
         }
         if g.ultimo.tags:
@@ -194,6 +199,7 @@ def _tool_zabbix_problemas_ativos(args: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "consulta_em": datetime.now(FUSO).strftime("%d/%m/%Y %H:%M:%S"),
         "escopo": escopo,
+        "ordenacao": ordenar,
         "total_grupos": len(grupos),
         "total_infra": infra_total,
         "total_clientes": clientes_total,

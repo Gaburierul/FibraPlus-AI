@@ -60,11 +60,16 @@ class ChatStore:
                     id TEXT PRIMARY KEY,
                     titulo TEXT NOT NULL,
                     modelo TEXT NOT NULL,
+                    dono TEXT NOT NULL DEFAULT 'admin',
                     criada_em TEXT NOT NULL,
                     atualizada_em TEXT NOT NULL
                 )
                 """
             )
+            # Migração idempotente para bases criadas antes do controle de acesso por perfil.
+            colunas = {r["name"] for r in conn.execute("PRAGMA table_info(conversas)").fetchall()}
+            if "dono" not in colunas:
+                conn.execute("ALTER TABLE conversas ADD COLUMN dono TEXT NOT NULL DEFAULT 'admin'")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS mensagens (
@@ -83,68 +88,82 @@ class ChatStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_mensagens_conversa ON mensagens(conversa_id, id)"
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conversas_dono ON conversas(dono, atualizada_em DESC)"
+            )
             conn.commit()
 
-    def criar_conversa(self, titulo: str = "Nova verificação", modelo: str = "gemini-4-hydrogen") -> dict[str, Any]:
+    def criar_conversa(
+        self,
+        titulo: str = "Nova verificação",
+        modelo: str = "gemini-4-hydrogen",
+        *,
+        dono: str = "admin",
+    ) -> dict[str, Any]:
         cid = uuid.uuid4().hex[:12]
         agora = _agora_iso()
         titulo_limpo = " ".join((titulo or "Nova verificação").split())[:100] or "Nova verificação"
+        dono_limpo = (dono or "admin").strip() or "admin"
         with self._lock, self._conectar() as conn:
             conn.execute(
-                "INSERT INTO conversas (id, titulo, modelo, criada_em, atualizada_em) VALUES (?, ?, ?, ?, ?)",
-                (cid, titulo_limpo, modelo, agora, agora),
+                "INSERT INTO conversas (id, titulo, modelo, dono, criada_em, atualizada_em) VALUES (?, ?, ?, ?, ?, ?)",
+                (cid, titulo_limpo, modelo, dono_limpo, agora, agora),
             )
             conn.commit()
         return {
             "id": cid,
             "titulo": titulo_limpo,
             "modelo": modelo,
+            "dono": dono_limpo,
             "criada_em": agora,
             "atualizada_em": agora,
             "total_mensagens": 0,
         }
 
-    def listar_conversas(self, busca: str = "", limite: int = 60) -> list[dict[str, Any]]:
+    def listar_conversas(
+        self,
+        busca: str = "",
+        limite: int = 60,
+        *,
+        dono: str | None = None,
+    ) -> list[dict[str, Any]]:
         termo = (busca or "").strip().lower()
+        lim = max(1, min(limite, 200))
+        filtro_dono = (dono or "").strip() if dono is not None else ""
+        conds: list[str] = []
+        params: list[Any] = []
+        if filtro_dono:
+            conds.append("c.dono = ?")
+            params.append(filtro_dono)
+        if termo:
+            like = f"%{termo}%"
+            conds.append(
+                "(LOWER(c.titulo) LIKE ? OR EXISTS ("
+                "SELECT 1 FROM mensagens m2 WHERE m2.conversa_id = c.id AND LOWER(m2.conteudo) LIKE ?))"
+            )
+            params.extend([like, like])
+        where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
+        params.append(lim)
         with self._lock, self._conectar() as conn:
-            if termo:
-                like = f"%{termo}%"
-                rows = conn.execute(
-                    """
-                    SELECT c.id, c.titulo, c.modelo, c.criada_em, c.atualizada_em,
-                           COUNT(m.id) AS total_mensagens
-                    FROM conversas c
-                    LEFT JOIN mensagens m ON m.conversa_id = c.id
-                    WHERE LOWER(c.titulo) LIKE ?
-                       OR EXISTS (
-                           SELECT 1 FROM mensagens m2
-                           WHERE m2.conversa_id = c.id AND LOWER(m2.conteudo) LIKE ?
-                       )
-                    GROUP BY c.id
-                    ORDER BY c.atualizada_em DESC
-                    LIMIT ?
-                    """,
-                    (like, like, max(1, min(limite, 200))),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT c.id, c.titulo, c.modelo, c.criada_em, c.atualizada_em,
-                           COUNT(m.id) AS total_mensagens
-                    FROM conversas c
-                    LEFT JOIN mensagens m ON m.conversa_id = c.id
-                    GROUP BY c.id
-                    ORDER BY c.atualizada_em DESC
-                    LIMIT ?
-                    """,
-                    (max(1, min(limite, 200)),),
-                ).fetchall()
+            rows = conn.execute(
+                f"""
+                SELECT c.id, c.titulo, c.modelo, c.dono, c.criada_em, c.atualizada_em,
+                       COUNT(m.id) AS total_mensagens
+                FROM conversas c
+                LEFT JOIN mensagens m ON m.conversa_id = c.id
+                {where_sql}
+                GROUP BY c.id
+                ORDER BY c.atualizada_em DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def obter_conversa(self, conversa_id: str) -> dict[str, Any] | None:
         with self._lock, self._conectar() as conn:
             row = conn.execute(
-                "SELECT id, titulo, modelo, criada_em, atualizada_em FROM conversas WHERE id = ?",
+                "SELECT id, titulo, modelo, dono, criada_em, atualizada_em FROM conversas WHERE id = ?",
                 (conversa_id,),
             ).fetchone()
             if row is None:

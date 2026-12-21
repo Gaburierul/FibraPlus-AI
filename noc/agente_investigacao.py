@@ -82,19 +82,32 @@ except ValueError:
 CHAT_TIMEOUT_MS = max(15_000, min(CHAT_TIMEOUT_MS, 240_000))
 
 
-def obter_modelos_disponiveis() -> dict[str, dict[str, str]]:
-    """Retorna o catálogo ativo de modelos do painel (NVIDIA NIM + fallback Gemini quando configurada)."""
+def obter_modelos_disponiveis(*, papel: str = "admin") -> dict[str, dict[str, str]]:
+    """Retorna o catálogo ativo de modelos conforme o perfil.
+
+    - ``admin``: modelos NVIDIA NIM + modelos pagos Gemini (Hydrogen/Neon) como bônus.
+    - ``user``: estritamente modelos NVIDIA NIM (nunca libera Hydrogen/Neon).
+    """
     from noc.llm_provider import modelos_nvidia_chat, nvidia_configurada
 
+    if papel != "admin":
+        nv = {}
+        for mid, info in modelos_nvidia_chat().items():
+            copia = dict(info)
+            copia["perfil"] = copia["perfil"].replace(" · fallback automático Gemini", "")
+            nv[mid] = copia
+        return nv
     if nvidia_configurada():
         return {**modelos_nvidia_chat(), **MODELOS_DISPONIVEIS}
     return dict(MODELOS_DISPONIVEIS)
 
 
-def modelo_chat_padrao_ativo() -> str:
-    """Define o modelo padrão ativo conforme provedor configurado e chaves presentes no .env."""
+def modelo_chat_padrao_ativo(*, papel: str = "admin") -> str:
+    """Define o modelo padrão ativo conforme perfil, provedor configurado e chaves no .env."""
     from noc.llm_provider import modelos_nvidia_chat, nvidia_configurada, provedor_chat
 
+    if papel != "admin":
+        return next(iter(modelos_nvidia_chat().keys()))
     if provedor_chat() == "nvidia" and nvidia_configurada():
         return next(iter(modelos_nvidia_chat().keys()))
     return MODELO_CHAT_PADRAO if MODELO_CHAT_PADRAO in MODELOS_DISPONIVEIS else "gemini-4-hydrogen"
@@ -113,21 +126,45 @@ def _modelo_gemini_equivalente(model_id: str) -> tuple[str, str]:
     return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
 
 
-def resolver_modelo(modelo_solicitado: str | None = None) -> tuple[str, str]:
-    """Retorna ``(model_id, thinking_level)`` validados dentro do catálogo ativo do painel."""
+def resolver_modelo(modelo_solicitado: str | None = None, *, papel: str = "admin") -> tuple[str, str]:
+    """Retorna ``(model_id, thinking_level)`` validados dentro do catálogo permitido ao perfil.
+
+    Levanta ``PermissionError`` se um usuário não-admin tentar solicitar Hydrogen/Neon/Gemini.
+    """
+    from noc.auth import eh_modelo_pago
     from noc.llm_provider import eh_modelo_nvidia, modelos_nvidia_chat, nvidia_configurada, provedor_chat
 
-    catalogo = obter_modelos_disponiveis()
+    eh_admin = papel == "admin"
+    catalogo = obter_modelos_disponiveis(papel=papel)
     mapa_ci = {k.lower(): k for k in catalogo}
     bruto = (modelo_solicitado or "").strip()
     low = bruto.lower()
+
+    if not eh_admin and eh_modelo_pago(bruto):
+        raise PermissionError("Os modelos Gemini Hydrogen e Neon são exclusivos do perfil administrador.")
+
+    nv_modelos = list(modelos_nvidia_chat().keys())
+
+    if not eh_admin:
+        if low in {"nvidia", "nvidia_rapido", "nvidia-rapido", "rapido", "rápido"}:
+            chave = nv_modelos[0]
+            return chave, catalogo[chave]["thinking_padrao"]
+        if low in {"nvidia_profundo", "nvidia-profundo", "profundo"}:
+            chave = nv_modelos[-1]
+            return chave, catalogo[chave]["thinking_padrao"]
+        if low in mapa_ci:
+            canon = mapa_ci[low]
+            return canon, catalogo[canon]["thinking_padrao"]
+        if eh_modelo_nvidia(bruto):
+            return bruto, "low"
+        padrao = modelo_chat_padrao_ativo(papel="user")
+        return padrao, catalogo[padrao]["thinking_padrao"]
 
     if low == "hydrogen":
         return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
     if low == "neon":
         return "gemini-4-neon", MODELOS_DISPONIVEIS["gemini-4-neon"]["thinking_padrao"]
 
-    nv_modelos = list(modelos_nvidia_chat().keys())
     if low in {"nvidia", "nvidia_rapido", "nvidia-rapido"}:
         if nvidia_configurada():
             chave = nv_modelos[0]
@@ -157,16 +194,74 @@ def resolver_modelo(modelo_solicitado: str | None = None) -> tuple[str, str]:
     if eh_modelo_nvidia(bruto) and nvidia_configurada():
         return bruto, "low"
 
-    padrao = modelo_chat_padrao_ativo()
+    padrao = modelo_chat_padrao_ativo(papel="admin")
     return padrao, catalogo[padrao]["thinking_padrao"]
 
 
-@functools.lru_cache(maxsize=2)
-def _instrucao_sistema_chat_cache(mtime_regras: float, mtime_topologia: float) -> str:
+def _ferramentas_para_papel(papel: str) -> list[dict[str, Any]]:
+    """Filtra declarações de ferramentas conforme o perfil (ocultando módulos restritos ao admin)."""
+    if papel == "admin":
+        return TOOLS_DECLARATIONS
+    from noc.auth import FERRAMENTAS_PERMITIDAS_USER, MODOS_RAVICOR_INFRA_USER
+
+    filtradas: list[dict[str, Any]] = []
+    for tool in TOOLS_DECLARATIONS:
+        nome = str(tool.get("name") or "")
+        if nome not in FERRAMENTAS_PERMITIDAS_USER:
+            continue
+        if nome == "ravicor_infra_servicos":
+            copia = json.loads(json.dumps(tool))
+            props = (copia.get("parameters") or {}).get("properties") or {}
+            if "modo" in props:
+                props["modo"]["enum"] = sorted(MODOS_RAVICOR_INFRA_USER)
+            copia["description"] = (
+                "Ravicor (seletivo sob demanda): sites_externos (YouTube/Google/WhatsApp/Instagram/Facebook/UOL, "
+                "rotas e DNS + Downdetector), historico_sensor (latência/jitter/perda), alertas, dns e servicos."
+            )
+            filtradas.append(copia)
+        else:
+            filtradas.append(tool)
+    return filtradas
+
+
+@functools.lru_cache(maxsize=4)
+def _instrucao_sistema_chat_cache(mtime_regras: float, mtime_topologia: float, papel: str) -> str:
     del mtime_regras, mtime_topologia  # usados apenas para invalidar o cache se os arquivos mudarem
+    regras = REGRAS_TAGS.read_text(encoding="utf-8") if REGRAS_TAGS.exists() else ""
+
+    if papel != "admin":
+        return f"""
+Você é o assistente técnico operacional de suporte/NOC da FibraPlus.
+Fuso horário oficial: America/Campo_Grande (UTC-4). A data e hora atuais acompanham a pergunta do turno.
+
+## Seu papel (Perfil Operacional / Somente leitura)
+Ajudar o atendente/analista a verificar incidentes ativos no Zabbix, diagnosticar clientes no IXC + SmartOLT + BRAS,
+auditar OLTs/PONs e checar disponibilidade de sites/serviços externos e DNS usando EXCLUSIVAMENTE as ferramentas
+somente leitura liberadas neste perfil.
+
+## Regras de severidade da rede FibraPlus
+{regras}
+
+## Diretrizes de investigação, segurança e precisão
+1. **Sempre consulte dados reais antes de responder.** Nunca invente nomes de hosts, IPs, horários, sinais ópticos,
+   causas de queda ou contratos. Se uma informação não estiver disponível neste perfil, informe claramente.
+2. **Não correlacione eventos aleatoriamente.** Só aponte causa comum quando houver vínculo técnico explícito nos dados
+   (mesma OLT/PON, mesma CTO ou mesma interface/site).
+3. **Diferencie falhas físicas de administrativas e elétricas:**
+   - Em OLTs ZTE/Zabbix: `-80` = **LOS / rompimento óptico**; `-90` = **DyingGasp / energia elétrica**.
+   - No IXC: diferencie **falha técnica** de **bloqueio administrativo/financeiro** (`CA`, `CM`, `FA`, `D`) e informe O.S. aberta.
+4. **Eficiência nas ferramentas:**
+   - **Cliente / login / serial / IP / MAC:** use **`noc_diagnosticar_cliente`** (cruza IXC + SmartOLT + outage PON + histórico 24h; use `incluir_bras=true` para lentidão/perda com cliente online). Use `smartolt_onu(modo='tempo_real')` apenas para 1 ONU específica sob demanda.
+   - **OLT / PON / queda FTTH:** use `smartolt_olts` (aceita nomes amigáveis como `Terenos`, `RRP - Central` e filtro `pon`/`pon_type` GPON/EPON) + `zabbix_resumo_olt_pon` + `ravicor_olts`.
+   - **Sites/apps externos lentos ou fora (YouTube, WhatsApp, Google, PIX, DNS, Downdetector):** use `ravicor_infra_servicos(modo='sites_externos')` ou `modo='servicos'` e, somente para a sonda com anomalia, `modo='historico_sensor'`.
+   - **Incidentes ativos / flapping:** use `zabbix_problemas_ativos` e `zabbix_historico_eventos` (separe sempre o que continua ATIVO do que já RESOLVEU).
+5. **Privacidade / LGPD e sigilo interno:** jamais peça CPF/CNPJ/telefone/endereço ou dados financeiros; não especule
+   sobre arquitetura interna de núcleo/backbone ou configurações restritas ao administrador.
+6. **Formato da resposta:** português claro e objetivo em Markdown (**Resumo executivo**, **Evidências encontradas** em tabela compacta e **Diagnóstico / Próximos passos**).
+""".strip()
+
     from noc.topologia import resumo_regras_prompt
 
-    regras = REGRAS_TAGS.read_text(encoding="utf-8") if REGRAS_TAGS.exists() else ""
     topo_regras = resumo_regras_prompt()
     return f"""
 Você é o assistente técnico de investigação de incidentes do NOC da FibraPlus / VIAMS (ASN 61622).
@@ -216,8 +311,8 @@ Ravicor, o SmartOLT e a base topológica VIAMS/FibraPlus usando EXCLUSIVAMENTE a
 """.strip()
 
 
-def _instrucao_sistema_chat() -> str:
-    """Retorna a instrução de sistema estática (preserva o cache implícito de prefixo)."""
+def _instrucao_sistema_chat(*, papel: str = "admin") -> str:
+    """Retorna a instrução de sistema estática conforme o perfil (preserva cache de prefixo)."""
     from noc.topologia import CAMINHO_BASE_PADRAO
 
     try:
@@ -225,10 +320,10 @@ def _instrucao_sistema_chat() -> str:
     except OSError:
         mtime_r = 0.0
     try:
-        mtime_t = CAMINHO_BASE_PADRAO.stat().st_mtime if CAMINHO_BASE_PADRAO.exists() else 0.0
+        mtime_t = CAMINHO_BASE_PADRAO.stat().st_mtime if (papel == "admin" and CAMINHO_BASE_PADRAO.exists()) else 0.0
     except OSError:
         mtime_t = 0.0
-    return _instrucao_sistema_chat_cache(mtime_r, mtime_t)
+    return _instrucao_sistema_chat_cache(mtime_r, mtime_t, "admin" if papel == "admin" else "user")
 
 
 def _montar_historico_inicial(
@@ -409,13 +504,16 @@ def _investigar_streaming_nvidia(
     nome_amigavel: str,
     thinking_level: str = "low",
     fallback_permitido: bool,
+    papel: str = "admin",
 ) -> Iterator[dict[str, Any]]:
     """Loop multi-etapas com Function Calling e SSE via NVIDIA NIM (OpenAI-compatible)."""
+    from noc.auth import ferramenta_permitida_para_papel
     from noc.llm_provider import NvidiaErro, converter_tools_para_openai, stream_nvidia_chat
 
-    system_instruction = _instrucao_sistema_chat()
+    eh_admin = papel == "admin"
+    system_instruction = _instrucao_sistema_chat(papel=papel)
     messages = _montar_mensagens_openai(historico_mensagens, pergunta, system_instruction)
-    tools_openai = converter_tools_para_openai(TOOLS_DECLARATIONS)
+    tools_openai = converter_tools_para_openai(_ferramentas_para_papel(papel))
     max_tokens_nv = _int_env("NVIDIA_MAX_TOKENS", min(MAX_OUTPUT_TOKENS, 8192), 1024, 32_768)
     ativar_thinking = thinking_level in {"medium", "high"}
 
@@ -490,7 +588,7 @@ def _investigar_streaming_nvidia(
                 "texto_completo": "".join(texto_final_acumulado),
                 "ferramentas_usadas": ferramentas_log,
                 "tokens": tokens_totais,
-                "custo_estimado": calcular_custo_tokens(model_id, tokens_totais),
+                "custo_estimado": calcular_custo_tokens(model_id, tokens_totais) if eh_admin else None,
             }
             return
 
@@ -545,6 +643,10 @@ def _investigar_streaming_nvidia(
         ) -> tuple[str, str, str, dict[str, Any], bool, str, str, int]:
             n_tool, cid, rot, adict = item
             t0 = time.monotonic()
+            permitida, motivo_bloq = ferramenta_permitida_para_papel(n_tool, adict, papel)
+            if not permitida:
+                r_bloq = json.dumps({"ok": False, "erro": motivo_bloq}, ensure_ascii=False)
+                return n_tool, cid, rot, adict, False, r_bloq, "acesso restrito ao administrador", 0
             ok_r, r_json, res_txt = executar_ferramenta(n_tool, adict)
             return n_tool, cid, rot, adict, ok_r, r_json, res_txt, round((time.monotonic() - t0) * 1000)
 
@@ -616,7 +718,7 @@ def _investigar_streaming_nvidia(
         "texto_completo": "".join(texto_final_acumulado),
         "ferramentas_usadas": ferramentas_log,
         "tokens": tokens_totais,
-        "custo_estimado": calcular_custo_tokens(model_id, tokens_totais),
+        "custo_estimado": calcular_custo_tokens(model_id, tokens_totais) if eh_admin else None,
     }
 
 
@@ -626,25 +728,45 @@ def investigar_streaming(
     historico_mensagens: list[dict[str, Any]] | None = None,
     modelo: str | None = None,
     client: Any = None,
+    papel: str = "admin",
 ) -> Iterator[dict[str, Any]]:
     """Executa investigação multi-etapas com Function Calling e streaming SSE.
 
-    Usa NVIDIA NIM quando configurada e selecionada, com fallback automático para
-    Google Gemini (Hydrogen/Neon) caso ``NVIDIA_API_KEY`` esteja ausente ou a API
-    da NVIDIA falhe antes de iniciar a resposta.
-
-    Emite dicionários com a chave ``tipo``:
-    ``status``, ``pensamento``, ``ferramenta_inicio``, ``ferramenta_fim``,
-    ``texto``, ``concluido`` ou ``erro``.
+    - ``admin``: usa NVIDIA NIM (ou Hydrogen/Neon quando escolhido) com fallback
+      automático para Gemini se a NVIDIA falhar antes de iniciar a resposta.
+    - ``user``: usa ESTRITAMENTE NVIDIA NIM sem acesso a Hydrogen/Neon e sem fallback
+      para modelos pagos do Gemini.
     """
+    from noc.auth import eh_modelo_pago
     from noc.llm_provider import eh_modelo_nvidia, fallback_gemini_ativo, gemini_configurada, nvidia_configurada
 
-    model_id, thinking_level = resolver_modelo(modelo)
-    catalogo = obter_modelos_disponiveis()
+    eh_admin = papel == "admin"
+    if not eh_admin and eh_modelo_pago(modelo):
+        yield {
+            "tipo": "erro",
+            "mensagem": "Acesso negado: os modelos Gemini Hydrogen e Neon são exclusivos do perfil administrador.",
+        }
+        return
+
+    try:
+        model_id, thinking_level = resolver_modelo(modelo, papel=papel)
+    except PermissionError as exc:
+        yield {"tipo": "erro", "mensagem": str(exc)}
+        return
+
+    catalogo = obter_modelos_disponiveis(papel=papel)
+
+    # Garantia de defesa em profundidade: perfil user nunca acessa Gemini/Hydrogen/Neon
+    if not eh_admin and not eh_modelo_nvidia(model_id):
+        yield {
+            "tipo": "erro",
+            "mensagem": "Acesso negado: este perfil opera exclusivamente com modelos NVIDIA.",
+        }
+        return
 
     # Caminho NVIDIA NIM (somente quando não há client Gemini injetado em testes)
     if client is None and eh_modelo_nvidia(model_id):
-        pode_fallback = fallback_gemini_ativo() and gemini_configurada(chat=True)
+        pode_fallback = eh_admin and fallback_gemini_ativo() and gemini_configurada(chat=True)
         if nvidia_configurada():
             nome_nv = catalogo.get(model_id, {}).get("rotulo") or f"NVIDIA ({model_id.split('/')[-1]})"
             try:
@@ -655,9 +777,19 @@ def investigar_streaming(
                     nome_amigavel=nome_nv,
                     thinking_level=thinking_level,
                     fallback_permitido=pode_fallback,
+                    papel=papel,
                 )
                 return
             except _FallbackParaGemini as fb:
+                if not eh_admin:
+                    yield {
+                        "tipo": "erro",
+                        "mensagem": (
+                            "A IA principal (NVIDIA) está temporariamente indisponível. "
+                            "Use as Consultas Rápidas (0 tokens) na barra lateral ou tente novamente em instantes."
+                        ),
+                    }
+                    return
                 model_id, thinking_level = _modelo_gemini_equivalente(model_id)
                 nome_gem_fb = MODELOS_DISPONIVEIS[model_id]["rotulo"]
                 yield {
@@ -672,11 +804,21 @@ def investigar_streaming(
                 "texto": f"NVIDIA_API_KEY não configurada; usando fallback {nome_gem_fb}...",
             }
         else:
-            yield {
-                "tipo": "erro",
-                "mensagem": "NVIDIA_API_KEY não configurada no .env e fallback Gemini indisponível.",
-            }
+            msg_indisp = (
+                "A IA principal (NVIDIA) não está disponível no momento. "
+                "Utilize as Consultas Rápidas (0 tokens) na barra lateral ou contate o administrador."
+                if not eh_admin
+                else "NVIDIA_API_KEY não configurada no .env e fallback Gemini indisponível."
+            )
+            yield {"tipo": "erro", "mensagem": msg_indisp}
             return
+
+    if not eh_admin:
+        yield {
+            "tipo": "erro",
+            "mensagem": "Acesso negado: os modelos Gemini Hydrogen e Neon são exclusivos do perfil administrador.",
+        }
+        return
 
     if model_id not in MODELOS_DISPONIVEIS:
         model_id, thinking_level = _modelo_gemini_equivalente(model_id)
@@ -689,7 +831,7 @@ def investigar_streaming(
         return
 
     history = _montar_historico_inicial(historico_mensagens or [], pergunta)
-    system_instruction = _instrucao_sistema_chat()
+    system_instruction = _instrucao_sistema_chat(papel=papel)
 
     tokens_totais: dict[str, int] = {}
     ferramentas_log: list[dict[str, Any]] = []

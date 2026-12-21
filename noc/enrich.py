@@ -357,6 +357,48 @@ def formatar_resumo_ixc_lote(
     return f"{prefixo}: {' · '.join(partes)}."
 
 
+def _extrair_pons_triplas_raw(correlacao: Correlacao) -> list[str]:
+    """Extrai identificadores ``frame/slot/port`` literais (ex.: ``'1/1/10'``) para busca no IXC."""
+    vistos: set[str] = set()
+    saida: list[str] = []
+    for o in correlacao.ocorrencias:
+        for m in _PON_TRIPLA_RE.finditer(o.problema or ""):
+            pon = f"{int(m.group(1))}/{int(m.group(2))}/{int(m.group(3))}"
+            if pon not in vistos:
+                vistos.add(pon)
+                saida.append(pon)
+    return saida
+
+
+def _termos_localidade_olt(correlacao: Correlacao) -> list[str]:
+    """Extrai nomes de localidade/OLT limpos (SmartOLT + site Zabbix) para busca de O.S. no IXC."""
+    termos: list[str] = []
+    vistos: set[str] = set()
+    ignorar = {"LOJA", "POP", "CENTRAL", "SEDE", "IDC", "ZTE", "HUAWEI", "OLT", "OLT01", "OLT02", "CPE", "RRP", "NAAD", "ATD"}
+
+    def _add(cand: str) -> None:
+        c = cand.strip()
+        if len(c) >= 4 and c.upper() not in ignorar and c.lower() not in vistos:
+            vistos.add(c.lower())
+            termos.append(c)
+
+    det_so = getattr(correlacao, "detalhes_smartolt", None) or {}
+    for nome_so in det_so.get("olts") or []:
+        bruto = str(nome_so or "").strip()
+        if not bruto:
+            continue
+        _add(bruto)
+        for p in re.split(r"[-_\s]+", bruto):
+            _add(p)
+
+    ocorrencias_ref = [o for o in correlacao.ocorrencias if o.estado != "RESOLVIDO"] or correlacao.ocorrencias
+    for o in ocorrencias_ref:
+        st = (o.site or "").strip()
+        for p in re.split(r"[-_\s]+", st):
+            _add(p)
+    return termos
+
+
 def enriquecer_lote_com_ixc(
     correlacao: Correlacao,
     ixc_client: IXCClient | None = None,
@@ -364,7 +406,8 @@ def enriquecer_lote_com_ixc(
     ttl_cache_s: float = 600.0,
     prazo_max_s: float = 6.0,
 ) -> list[str]:
-    """Cruza clientes do lote com o IXC (mesmo equipamento/POP) e verifica O.S. regionais em quedas de OLT/PON.
+    """Cruza clientes do lote com o IXC (mesmo equipamento/POP) e, em quedas de OLT/PON,
+    verifica uma amostra das ONUs offline da PON (via SmartOLT ou fibra IXC) e O.S. regionais.
 
     Preenche ``correlacao.resumo_ixc`` e ``correlacao.detalhes_ixc`` (sem PII) e retorna logs.
     Nunca correlaciona quedas de clientes de cidades/POPs diferentes da ocorrência de infraestrutura.
@@ -373,153 +416,215 @@ def enriquecer_lote_com_ixc(
     if not correlacao.incidentes:
         return logs
 
-    if not correlacao.alertas_clientes:
-        if not _lote_tem_contexto_olt(correlacao):
-            return logs
-        # Queda em OLT/PON sem alertas individuais "Cliente:" no lote: consulta rápida
-        # de O.S. abertas mencionando o site/localidade afetada (máx 1 chamada, sem PII).
-        ocorrencias_ref = [o for o in correlacao.ocorrencias if o.estado != "RESOLVIDO"] or correlacao.ocorrencias
-        termos_site: list[str] = []
-        for o in ocorrencias_ref:
-            st = (o.site or "").strip()
-            partes_st = [p for p in re.split(r"[-_\s]+", st) if len(p) >= 4 and p.upper() not in {"LOJA", "POP", "CENTRAL", "SEDE", "IDC"}]
-            candidato = partes_st[0] if partes_st else (st if len(st) >= 4 else "")
-            if candidato and candidato.lower() not in {t.lower() for t in termos_site}:
-                termos_site.append(candidato)
-        if not termos_site:
-            return logs
+    try:
+        from clients.ixc import extrair_termo_busca
+    except Exception as exc:  # noqa: BLE001
+        return [f"Enriquecimento IXC indisponível: {exc}"]
 
-        criado_aqui = ixc_client is None
-        try:
-            if ixc_client is None:
-                from clients.ixc import IXCClient as _IXCClient
-                ixc_client = _IXCClient(timeout=min(4.0, prazo_max_s))
-            chamados_hit: list[dict[str, Any]] = []
-            termo_usado = termos_site[0]
+    logins_relacionados: list[str] = []
+    if correlacao.alertas_clientes:
+        ocorrencias_infra = [o for o in correlacao.ocorrencias if o.estado != "RESOLVIDO"] or correlacao.ocorrencias
+        equipamentos_infra = {
+            o.equipamento.strip().lower()
+            for o in ocorrencias_infra
+            if o.equipamento and o.equipamento.strip()
+        }
+        sites_infra = {
+            o.site.strip().upper()
+            for o in ocorrencias_infra
+            if o.site and o.site.strip().upper() not in {"", "?", "DESCONHECIDO"}
+        }
+        cidades_infra = {
+            s.split("-")[0] for s in sites_infra if len(s.split("-")[0]) >= 3 and s.split("-")[0] != "CPE"
+        }
+
+        vistos: set[str] = set()
+        ignorados_outro_site = 0
+        # Clientes que caíram e já voltaram dentro do mesmo lote não precisam de consulta.
+        chaves_resolvidas = {a.chave for a in correlacao.alertas_clientes if a.status != PROBLEMA}
+        for alerta in correlacao.alertas_clientes:
+            if alerta.status != PROBLEMA or alerta.chave in chaves_resolvidas:
+                continue
+            eq_cliente = (alerta.equipamento or "").strip().lower()
+            site_cliente, _, _ = decompor_hostname(alerta.equipamento or "")
+            site_cliente_norm = site_cliente.strip().upper()
+            cidade_cliente = site_cliente_norm.split("-")[0] if site_cliente_norm else ""
+
+            mesmo_equipamento = bool(eq_cliente and eq_cliente in equipamentos_infra)
+            mesmo_site = bool(
+                site_cliente_norm
+                and site_cliente_norm not in {"", "?", "DESCONHECIDO"}
+                and (site_cliente_norm in sites_infra or (cidade_cliente and cidade_cliente in cidades_infra))
+            )
+            if not (mesmo_equipamento or mesmo_site):
+                ignorados_outro_site += 1
+                continue
+
+            login = extrair_termo_busca(alerta.problema)
+            if login and login.lower() not in vistos:
+                vistos.add(login.lower())
+                logins_relacionados.append(login)
+
+        if ignorados_outro_site:
+            logs.append(
+                "IXC: "
+                + _plural(
+                    ignorados_outro_site,
+                    "alerta de cliente ignorado por pertencer a outro site ou equipamento",
+                    "alertas de clientes ignorados por pertencerem a outros sites ou equipamentos",
+                )
+                + "."
+            )
+
+    # 1) Se há clientes individuais correlacionados no mesmo equipamento/site, diagnostica-os no IXC
+    if logins_relacionados:
+        diagnosticos, avisos = cruzar_com_ixc(
+            logins_relacionados,
+            ixc_client=ixc_client,
+            limite=limite,
+            usar_cache=True,
+            ttl_cache_s=ttl_cache_s,
+            prazo_max_s=prazo_max_s,
+        )
+        logs.extend(avisos)
+        if diagnosticos:
+            correlacao.diagnosticos_ixc = list(diagnosticos)
+            correlacao.resumo_ixc = formatar_resumo_ixc_lote(
+                diagnosticos, total_relacionados=len(logins_relacionados)
+            )
+            cont_st: dict[str, int] = {}
+            flapping_n = 0
+            sinal_crit_n = 0
+            for d in diagnosticos:
+                cont_st[d.status_operacional] = cont_st.get(d.status_operacional, 0) + 1
+                if (getattr(d, "analise_estabilidade", None) or {}).get("flapping"):
+                    flapping_n += 1
+                if (getattr(d, "qualidade_optica", None) or {}).get("nivel") == "CRITICO":
+                    sinal_crit_n += 1
+            correlacao.detalhes_ixc = {
+                "modo": "clientes_lote",
+                "consultados": len(diagnosticos),
+                "relacionados": len(logins_relacionados),
+                "por_status": cont_st,
+                "com_flapping": flapping_n,
+                "com_sinal_critico": sinal_crit_n,
+            }
+            logs.append(
+                f"IXC: {len(diagnosticos)} de "
+                + _plural(
+                    len(logins_relacionados),
+                    "cliente do mesmo site ou equipamento verificado",
+                    "clientes do mesmo site ou equipamento verificados",
+                )
+                + "."
+            )
+        return logs
+
+    # 2) Queda em OLT/PON sem alertas individuais de cliente do mesmo site:
+    #    cruza amostra de ONUs offline identificadas pelo SmartOLT na(s) PON(s) afetada(s)
+    #    e verifica O.S. abertas na localidade (rápido, somente leitura, sem PII).
+    if not _lote_tem_contexto_olt(correlacao):
+        return logs
+
+    det_so = getattr(correlacao, "detalhes_smartolt", None) or {}
+    amostra_pon: list[str] = [
+        str(s).strip()
+        for s in (det_so.get("onus_offline_pon_amostra") or [])
+        if str(s).strip()
+    ]
+    total_off_pon = int(det_so.get("total_onus_offline_amostra") or len(amostra_pon))
+    pons_rotulo = ", ".join((det_so.get("pons_citadas") or [])[:3])
+    termos_site = _termos_localidade_olt(correlacao)
+
+    criado_aqui = ixc_client is None
+    inicio_ixc = time.monotonic()
+    try:
+        if ixc_client is None:
+            from clients.ixc import IXCClient as _IXCClient
+            ixc_client = _IXCClient(timeout=min(4.5, prazo_max_s))
+
+        # 2a. Se não veio amostra do SmartOLT, tenta descobrir logins na PON diretamente em radpop_radio_cliente_fibra
+        if not amostra_pon:
+            pons_triplas = _extrair_pons_triplas_raw(correlacao)
+            if pons_triplas and hasattr(ixc_client, "buscar_fibra_por_pon_ou_local"):
+                try:
+                    fibs = ixc_client.buscar_fibra_por_pon_ou_local(ponid=pons_triplas[0], rp=10)
+                    for f in fibs:
+                        ident = str(f.get("mac") or f.get("nome") or "").strip()
+                        if ident and ident not in amostra_pon:
+                            amostra_pon.append(ident)
+                        if len(amostra_pon) >= 2:
+                            break
+                    if fibs and not pons_rotulo:
+                        pons_rotulo = pons_triplas[0]
+                    if fibs:
+                        total_off_pon = max(total_off_pon, len(fibs))
+                except Exception as exc:  # noqa: BLE001
+                    logs.append(f"IXC fibra por PON ignorado ({type(exc).__name__}).")
+
+        diags_pon: list[DiagnosticoIXC] = []
+        if amostra_pon:
+            diags_pon, avisos_pon = cruzar_com_ixc(
+                amostra_pon,
+                ixc_client=ixc_client,
+                limite=min(limite, 3),
+                usar_cache=True,
+                ttl_cache_s=ttl_cache_s,
+                prazo_max_s=max(2.0, prazo_max_s - (time.monotonic() - inicio_ixc)),
+            )
+            logs.extend(avisos_pon)
+
+        chamados_hit: list[dict[str, Any]] = []
+        termo_usado = termos_site[0] if termos_site else ""
+        if termo_usado and (time.monotonic() - inicio_ixc) < prazo_max_s:
             try:
                 chamados_hit = ixc_client.buscar_chamados_recentes(
                     status="A", termo_titulo=termo_usado, rp=10
                 )
             except Exception as exc:  # noqa: BLE001
                 logs.append(f"IXC chamados regionais ignorado ({type(exc).__name__}).")
-                return logs
+
+        if diags_pon:
+            correlacao.diagnosticos_ixc = list(diags_pon)
+            resumo_base = formatar_resumo_ixc_lote(diags_pon, total_relacionados=total_off_pon or len(diags_pon))
+            if pons_rotulo and resumo_base.startswith("🔎 Diagnóstico IXC ("):
+                resumo_base = resumo_base.replace("🔎 Diagnóstico IXC (", f"🔎 Diagnóstico IXC (PON {pons_rotulo} · ", 1)
             if chamados_hit:
                 n_os = len(chamados_hit)
                 rot_os = "1 O.S. aberta" if n_os == 1 else f"{n_os} O.S. abertas"
-                correlacao.resumo_ixc = f"🔎 IXC (localidade {termo_usado}): {rot_os} relacionadas no momento."
-                correlacao.detalhes_ixc = {
-                    "modo": "chamados_regiao",
-                    "localidade": termo_usado,
-                    "chamados_abertos": n_os,
-                }
-                logs.append(f"IXC: {rot_os} encontradas para localidade '{termo_usado}'.")
-        except Exception as exc:  # noqa: BLE001
-            logs.append(f"Enriquecimento IXC indisponível ({type(exc).__name__}).")
-        finally:
-            if criado_aqui and ixc_client is not None:
-                try:
-                    ixc_client.close()
-                except Exception:  # noqa: BLE001
-                    pass
-        return logs
-
-    try:
-        from clients.ixc import extrair_termo_busca
+                resumo_base = resumo_base.rstrip(".") + f" · {rot_os} na localidade {termo_usado}."
+            correlacao.resumo_ixc = resumo_base
+            cont_st = {}
+            for d in diags_pon:
+                cont_st[d.status_operacional] = cont_st.get(d.status_operacional, 0) + 1
+            correlacao.detalhes_ixc = {
+                "modo": "amostra_pon",
+                "pons": det_so.get("pons_citadas") or [],
+                "consultados": len(diags_pon),
+                "total_referencia": total_off_pon or len(diags_pon),
+                "por_status": cont_st,
+                "chamados_regiao": len(chamados_hit),
+                "localidade": termo_usado or None,
+            }
+            logs.append(f"IXC: amostra PON ({len(diags_pon)} ONUs verificadas, {len(chamados_hit)} O.S. na região).")
+        elif chamados_hit:
+            n_os = len(chamados_hit)
+            rot_os = "1 O.S. aberta" if n_os == 1 else f"{n_os} O.S. abertas"
+            correlacao.resumo_ixc = f"🔎 IXC (localidade {termo_usado}): {rot_os} relacionadas no momento."
+            correlacao.detalhes_ixc = {
+                "modo": "chamados_regiao",
+                "localidade": termo_usado,
+                "chamados_abertos": n_os,
+            }
+            logs.append(f"IXC: {rot_os} encontradas para localidade '{termo_usado}'.")
     except Exception as exc:  # noqa: BLE001
-        return [f"Enriquecimento IXC indisponível: {exc}"]
-
-    ocorrencias_infra = [o for o in correlacao.ocorrencias if o.estado != "RESOLVIDO"] or correlacao.ocorrencias
-    equipamentos_infra = {
-        o.equipamento.strip().lower()
-        for o in ocorrencias_infra
-        if o.equipamento and o.equipamento.strip()
-    }
-    sites_infra = {
-        o.site.strip().upper()
-        for o in ocorrencias_infra
-        if o.site and o.site.strip().upper() not in {"", "?", "DESCONHECIDO"}
-    }
-
-    logins_relacionados: list[str] = []
-    vistos: set[str] = set()
-    ignorados_outro_site = 0
-    # Clientes que caíram e já voltaram dentro do mesmo lote não precisam de consulta.
-    chaves_resolvidas = {a.chave for a in correlacao.alertas_clientes if a.status != PROBLEMA}
-    for alerta in correlacao.alertas_clientes:
-        if alerta.status != PROBLEMA or alerta.chave in chaves_resolvidas:
-            continue
-        eq_cliente = (alerta.equipamento or "").strip().lower()
-        site_cliente, _, _ = decompor_hostname(alerta.equipamento or "")
-        site_cliente_norm = site_cliente.strip().upper()
-
-        mesmo_equipamento = bool(eq_cliente and eq_cliente in equipamentos_infra)
-        mesmo_site = bool(
-            site_cliente_norm
-            and site_cliente_norm not in {"", "?", "DESCONHECIDO"}
-            and site_cliente_norm in sites_infra
-        )
-        if not (mesmo_equipamento or mesmo_site):
-            ignorados_outro_site += 1
-            continue
-
-        login = extrair_termo_busca(alerta.problema)
-        if login and login.lower() not in vistos:
-            vistos.add(login.lower())
-            logins_relacionados.append(login)
-
-    if ignorados_outro_site:
-        logs.append(
-            "IXC: "
-            + _plural(
-                ignorados_outro_site,
-                "alerta de cliente ignorado por pertencer a outro site ou equipamento",
-                "alertas de clientes ignorados por pertencerem a outros sites ou equipamentos",
-            )
-            + "."
-        )
-    if not logins_relacionados:
-        return logs
-
-    diagnosticos, avisos = cruzar_com_ixc(
-        logins_relacionados,
-        ixc_client=ixc_client,
-        limite=limite,
-        usar_cache=True,
-        ttl_cache_s=ttl_cache_s,
-        prazo_max_s=prazo_max_s,
-    )
-    logs.extend(avisos)
-    if diagnosticos:
-        correlacao.diagnosticos_ixc = list(diagnosticos)
-        correlacao.resumo_ixc = formatar_resumo_ixc_lote(
-            diagnosticos, total_relacionados=len(logins_relacionados)
-        )
-        cont_st: dict[str, int] = {}
-        flapping_n = 0
-        sinal_crit_n = 0
-        for d in diagnosticos:
-            cont_st[d.status_operacional] = cont_st.get(d.status_operacional, 0) + 1
-            if (getattr(d, "analise_estabilidade", None) or {}).get("flapping"):
-                flapping_n += 1
-            if (getattr(d, "qualidade_optica", None) or {}).get("nivel") == "CRITICO":
-                sinal_crit_n += 1
-        correlacao.detalhes_ixc = {
-            "modo": "clientes_lote",
-            "consultados": len(diagnosticos),
-            "relacionados": len(logins_relacionados),
-            "por_status": cont_st,
-            "com_flapping": flapping_n,
-            "com_sinal_critico": sinal_crit_n,
-        }
-        logs.append(
-            f"IXC: {len(diagnosticos)} de "
-            + _plural(
-                len(logins_relacionados),
-                "cliente do mesmo site ou equipamento verificado",
-                "clientes do mesmo site ou equipamento verificados",
-            )
-            + "."
-        )
+        logs.append(f"Enriquecimento IXC indisponível ({type(exc).__name__}).")
+    finally:
+        if criado_aqui and ixc_client is not None:
+            try:
+                ixc_client.close()
+            except Exception:  # noqa: BLE001
+                pass
     return logs
 
 
@@ -530,24 +635,31 @@ _PALAVRAS_OLT_RE = re.compile(
     re.IGNORECASE,
 )
 _PON_TRIPLA_RE = re.compile(r"(?:gpon|epon|pon)?[-_\s:]*(\d{1,2})/(\d{1,2})/(\d{1,2})\b", re.IGNORECASE)
-_PON_DUPLA_RE = re.compile(r"\b(?:gpon|epon|pon)[-_:\s]+(\d{1,2})/(\d{1,2})\b", re.IGNORECASE)
+_PON_DUPLA_RE = re.compile(r"\b(?:gpon|epon|pon)[-_:\s]+(\d{1,2})/(\d{1,2})(?!/\d)\b", re.IGNORECASE)
 _TEMP_C_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*°?\s*C?\b", re.IGNORECASE)
+
+
+def _extrair_pons_da_ocorrencia(o: Ocorrencia) -> set[tuple[str, str]]:
+    """Extrai pares ``(board, port)`` de uma ocorrência (ex.: ``gpon_1/5/8`` -> ``('5', '8')``)."""
+    pons: set[tuple[str, str]] = set()
+    fontes = [o.problema or ""]
+    for k in ("pon", "interface", "port", "item_chave"):
+        v = (o.tags or {}).get(k)
+        if v:
+            fontes.append(str(v))
+    for txt in fontes:
+        for m in _PON_TRIPLA_RE.finditer(txt):
+            pons.add((str(int(m.group(2))), str(int(m.group(3)))))
+        for m in _PON_DUPLA_RE.finditer(txt):
+            pons.add((str(int(m.group(1))), str(int(m.group(2)))))
+    return pons
 
 
 def _extrair_pons_dos_alertas(correlacao: Correlacao) -> set[tuple[str, str]]:
     """Extrai pares ``(board, port)`` citados nos alertas de OLT/PON (ex.: ``gpon_olt-1/2/4`` -> ``('2', '4')``)."""
     pons: set[tuple[str, str]] = set()
     for o in correlacao.ocorrencias:
-        fontes = [o.problema or ""]
-        for k in ("pon", "interface", "port", "item_chave"):
-            v = (o.tags or {}).get(k)
-            if v:
-                fontes.append(str(v))
-        for txt in fontes:
-            for m in _PON_TRIPLA_RE.finditer(txt):
-                pons.add((str(int(m.group(2))), str(int(m.group(3)))))
-            for m in _PON_DUPLA_RE.finditer(txt):
-                pons.add((str(int(m.group(1))), str(int(m.group(2)))))
+        pons.update(_extrair_pons_da_ocorrencia(o))
     return pons
 
 
@@ -662,19 +774,25 @@ def encontrar_olt_smartolt(
 
     if alvo_nome:
         n_norm = normalizar(alvo_nome)
+        n_esp = re.sub(r"[-_]+", " ", n_norm).strip()
         for o in olts:
-            if normalizar(str(o.get("name") or o.get("olt_name") or "")) == n_norm:
+            o_norm = normalizar(str(o.get("name") or o.get("olt_name") or ""))
+            o_esp = re.sub(r"[-_]+", " ", o_norm).strip()
+            if o_norm == n_norm or (o_esp and o_esp == n_esp):
                 return o
-        parciais = [
-            o for o in olts
-            if n_norm and (
-                n_norm in normalizar(str(o.get("name") or o.get("olt_name") or ""))
-                or (
-                    len(normalizar(str(o.get("name") or o.get("olt_name") or ""))) >= 4
-                    and normalizar(str(o.get("name") or o.get("olt_name") or "")) in n_norm
-                )
-            )
-        ]
+        parciais = []
+        for o in olts:
+            o_norm = normalizar(str(o.get("name") or o.get("olt_name") or ""))
+            o_esp = re.sub(r"[-_]+", " ", o_norm).strip()
+            if not o_esp:
+                continue
+            if n_norm in o_norm or n_esp in o_esp or (len(o_esp) >= 4 and (o_norm in n_norm or o_esp in n_esp)):
+                parciais.append(o)
+                continue
+            # Casamento por palavras principais (>= 4 letras, ex.: "prudencio" em "NAAD-PRUDENCIO_TOMAZ-ZTE-OLT01")
+            palavras_o = [p for p in o_esp.split() if len(p) >= 4]
+            if palavras_o and all(p in n_esp for p in palavras_o):
+                parciais.append(o)
         if parciais:
             parciais.sort(key=lambda o: len(str(o.get("name") or o.get("olt_name") or "")))
             return parciais[0]
@@ -723,20 +841,46 @@ def _formatar_causa_outage(causa: str) -> str:
     return mapa.get((causa or "").strip().lower(), (causa or "queda").strip().upper())
 
 
+def _ips_zabbix_para_equipamento(nome_host: str, *, aquecer_catalogo: bool = False) -> list[str]:
+    """Resolve IPs de uma OLT via cache de hosts do Zabbix para casamento 100% no SmartOLT."""
+    if not nome_host:
+        return []
+    try:
+        from noc.tools.zabbix import _buscar_ips_host_zabbix_cache, _obter_catalogo_hosts_zabbix
+
+        ips = _buscar_ips_host_zabbix_cache(nome_host)
+        if ips or not aquecer_catalogo:
+            return ips
+        import os
+
+        if not (os.getenv("ZABBIX_URL", "").strip() and os.getenv("ZABBIX_TOKEN", "").strip()):
+            return []
+        from clients.zabbix import ZabbixClient
+
+        with ZabbixClient() as zbx:
+            _obter_catalogo_hosts_zabbix(zbx)
+        return _buscar_ips_host_zabbix_cache(nome_host)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def enriquecer_lote_com_smartolt(
     correlacao: Correlacao,
     smartolt_client: Any | None = None,
     *,
     limite_onus: int = 3,
-    prazo_max_s: float = 4.0,
+    prazo_max_s: float = 8.0,
 ) -> list[str]:
     """Enriquece ``correlacao.resumo_smartolt`` para o Telegram com dados do SmartOLT (somente leitura).
 
     Combina:
-    1. Cruzamento das ONUs dos clientes com falha técnica/O.S. já verificados no IXC (via ``sn``
+    1. Casamento das OLTs do Zabbix/Ravicor -> SmartOLT por IP (incluindo lookup no cache de hosts Zabbix).
+    2. Cruzamento das ONUs dos clientes com falha técnica/O.S. já verificados no IXC (via ``sn``
        paginado no banco — nunca toca a OLT ao vivo).
-    2. Quedas ativas de PON (``get_outage_pons``, cache 90s) e saúde/bateria da OLT
-       (``get_olts_uptime_and_env_temperature``, cache 3 min), casando a OLT por IP.
+    3. Quedas ativas de PON (``get_outage_pons``, cache 90s), detalhe das portas PON citadas
+       (``get_olt_pon_ports_details``, cache 5 min — online/total, RX médio, status) e quebra de
+       causas (``Power fail`` vs ``LOS`` + CTOs/ODBs + amostra de seriais para o IXC).
+    4. Saúde/bateria/temperatura/reboot das OLTs afetadas.
 
     Totalmente tolerante a falhas e estritamente sem dados pessoais (PII) na saída.
     """
@@ -759,7 +903,7 @@ def enriquecer_lote_com_smartolt(
             from clients.smartolt import SmartOLTClient, smartolt_configurado
             if not smartolt_configurado():
                 return logs
-            smartolt_client = SmartOLTClient()
+            smartolt_client = SmartOLTClient(timeout=max(4.0, min(8.0, prazo_max_s)))
     except Exception as exc:  # noqa: BLE001
         return [f"SmartOLT indisponível: {type(exc).__name__}"]
 
@@ -767,6 +911,7 @@ def enriquecer_lote_com_smartolt(
     limite_efetivo = max(1, min(int(limite_onus), 10))
     onus_cruzadas: list[dict[str, Any]] = []
     olts_afetadas: dict[str, dict[str, Any]] = {}
+    pons_por_olt: dict[str, set[tuple[str, str]]] = {}
 
     try:
         # 1. Catálogo de OLTs (cache 30 min) para casar Zabbix/Ravicor -> SmartOLT por IP/nome
@@ -777,10 +922,24 @@ def enriquecer_lote_com_smartolt(
             logs.append(f"SmartOLT catálogo OLTs ignorado ({type(exc).__name__}).")
 
         ocorrencias_ref = [o for o in correlacao.ocorrencias if o.estado != "RESOLVIDO"] or correlacao.ocorrencias
+        zbx_aquecido = False
         for o in ocorrencias_ref:
+            ips_extra: list[str] = []
             hit = encontrar_olt_smartolt(olts_cat, ip=o.ip, nome=o.equipamento, site=o.site)
+            if hit is None and not (o.ip or "").strip() and o.equipamento:
+                ips_extra = _ips_zabbix_para_equipamento(o.equipamento, aquecer_catalogo=criado_aqui and not zbx_aquecido)
+                if criado_aqui:
+                    zbx_aquecido = True
+                if ips_extra:
+                    hit = encontrar_olt_smartolt(olts_cat, ips=ips_extra, nome=o.equipamento, site=o.site)
             if hit and hit.get("id") is not None:
-                olts_afetadas[str(hit["id"])] = hit
+                oid_hit = str(hit["id"])
+                olts_afetadas[oid_hit] = hit
+                pons_oc = _extrair_pons_da_ocorrencia(o)
+                if pons_oc:
+                    pons_por_olt.setdefault(oid_hit, set()).update(pons_oc)
+        # Inicia o orçamento de tempo das consultas SmartOLT após eventual aquecimento único do cache Zabbix
+        inicio = time.monotonic()
 
         # 2. Cruza amostra de clientes com falha técnica/O.S. do IXC (paginado, 0 chamadas ao vivo)
         sns_vistos: set[str] = set()
@@ -874,34 +1033,122 @@ def enriquecer_lote_com_smartolt(
             except Exception as exc:  # noqa: BLE001
                 logs.append(f"SmartOLT outages ignorado ({type(exc).__name__}).")
 
-        # 3b. Se o alerta citou PON(s) específica(s) que não estão em get_outage_pons (ex.: queda parcial),
-        # faz 1 leitura cacheada da tabela de portas PON da OLT para trazer online/total e sinal médio.
+        # 3b. Para cada OLT com PON(s) citada(s) que não apareceram em get_outage_pons (ex.: queda parcial -30 ONUs
+        #     ou normalização), lê a tabela cacheada de portas PON (pon_port) e, havendo ONUs offline, faz 1 consulta
+        #     paginada de banco para separar Power fail (energia) vs LOS + CTOs e coletar amostra de seriais para o IXC.
         portas_pon_detalhe: list[dict[str, Any]] = []
-        pons_faltantes = pons_citadas - pons_citadas_encontradas
-        if (
-            pons_faltantes
-            and len(olts_afetadas) == 1
-            and (time.monotonic() - inicio) < prazo_max_s
-            and hasattr(smartolt_client, "obter_portas_pon_olt")
-        ):
-            oid_unica = next(iter(olts_afetadas))
+        amostra_serials_pon: list[str] = []
+        total_off_amostra = 0
+        if not pons_por_olt and pons_citadas and len(olts_afetadas) == 1:
+            pons_por_olt[next(iter(olts_afetadas))] = set(pons_citadas)
+
+        chaves_outage = {(p["olt_id"], p["pon"]) for p in outages_casadas}
+        for oid_olt, pons_olt in list(pons_por_olt.items())[:3]:
+            pons_faltantes_olt = {bp for bp in pons_olt if (oid_olt, f"{bp[0]}/{bp[1]}") not in chaves_outage}
+            if (
+                not pons_faltantes_olt
+                or (time.monotonic() - inicio) >= prazo_max_s
+                or not hasattr(smartolt_client, "obter_portas_pon_olt")
+            ):
+                continue
+            olt_nome_curto = str((olts_afetadas.get(oid_olt) or {}).get("name") or oid_olt)
             try:
-                portas_olt = smartolt_client.obter_portas_pon_olt(oid_unica) or []
+                portas_olt = smartolt_client.obter_portas_pon_olt(oid_olt) or []
                 for porta in portas_olt:
-                    bp_p = (str(porta.get("board") or ""), str(porta.get("port") or ""))
-                    if bp_p in pons_faltantes:
+                    b_str = str(porta.get("board") or "").strip()
+                    p_str = str(porta.get("pon_port") or porta.get("port") or "").strip()
+                    if not b_str or not p_str:
+                        continue
+                    try:
+                        bp_p = (str(int(b_str)), str(int(p_str)))
+                    except ValueError:
+                        bp_p = (b_str, p_str)
+                    if bp_p in pons_faltantes_olt:
                         tot_p = int(porta.get("onus_count") or 0)
                         on_p = int(porta.get("online_onus_count") or 0)
                         portas_pon_detalhe.append({
+                            "olt_id": oid_olt,
+                            "olt_name": olt_nome_curto,
+                            "board": bp_p[0],
+                            "port": bp_p[1],
                             "pon": f"{bp_p[0]}/{bp_p[1]}",
+                            "pon_type": str(porta.get("pon_type") or "GPON").upper(),
                             "status_operacional": str(porta.get("operational_status") or "?"),
                             "total": tot_p,
                             "online": on_p,
                             "offline": max(0, tot_p - on_p),
                             "sinal_medio": porta.get("average_signal"),
+                            "tx_power": porta.get("tx_power"),
                         })
             except Exception as exc:  # noqa: BLE001
-                logs.append(f"SmartOLT detalhe PON ignorado ({type(exc).__name__}).")
+                logs.append(f"SmartOLT detalhe PON ({olt_nome_curto}) ignorado ({type(exc).__name__}).")
+
+        portas_pon_detalhe.sort(key=lambda x: (-x["offline"], x["pon"]))
+
+        # 3c. Quebra de causas (Power fail vs LOS + CTOs) e amostra de seriais via banco SmartOLT
+        #     para as PONs com ONUs offline. Para outages_casadas (que já trazem quebra LOS/energia),
+        #     só coleta amostra de seriais quando ainda não há diagnósticos do IXC no lote.
+        pons_para_quebra: list[dict[str, Any]] = [pd for pd in portas_pon_detalhe if pd["offline"] > 0][:3]
+        if not diags_ixc:
+            for out_p in outages_casadas[:2]:
+                if len(amostra_serials_pon) >= 3:
+                    break
+                bp_partes = out_p["pon"].split("/")
+                if len(bp_partes) == 2 and not any(
+                    pd["olt_id"] == out_p["olt_id"] and pd["pon"] == out_p["pon"] for pd in pons_para_quebra
+                ):
+                    pons_para_quebra.append({
+                        "olt_id": out_p["olt_id"],
+                        "board": bp_partes[0],
+                        "port": bp_partes[1],
+                        "pon": out_p["pon"],
+                        "offline": out_p["afetadas"] or out_p["total"],
+                        "_somente_amostra": True,
+                    })
+
+        if pons_para_quebra and hasattr(smartolt_client, "listar_onus"):
+            for pd in pons_para_quebra[:3]:
+                if (time.monotonic() - inicio) >= prazo_max_s:
+                    break
+                try:
+                    res_off = smartolt_client.listar_onus(
+                        page=1,
+                        page_size=40,
+                        olt_id=pd["olt_id"],
+                        board=pd["board"],
+                        port=pd["port"],
+                        status="los,pwrfail,offline",
+                    )
+                    lista_off = res_off.get("onus") or []
+                    if not lista_off:
+                        continue
+                    pwr_n = los_n = off_n = 0
+                    ctos_p: list[str] = []
+                    for u in lista_off:
+                        st_u = str(u.get("status") or "").strip().lower()
+                        if "power" in st_u or "pwr" in st_u:
+                            pwr_n += 1
+                        elif "los" in st_u:
+                            los_n += 1
+                        else:
+                            off_n += 1
+                        odb = str(u.get("odb_name") or "").strip()
+                        if odb and odb not in ctos_p:
+                            ctos_p.append(odb)
+                        if len(amostra_serials_pon) < 3:
+                            ident = str(u.get("sn") or u.get("name") or "").strip()
+                            if ident and ident not in amostra_serials_pon:
+                                amostra_serials_pon.append(ident)
+                    total_off_amostra += int(res_off.get("total_items") or len(lista_off))
+                    if not pd.get("_somente_amostra"):
+                        pd["power_fail"] = pwr_n
+                        pd["los"] = los_n
+                        pd["offline_outros"] = off_n
+                        pd["ctos"] = ctos_p[:4]
+                except Exception as exc:  # noqa: BLE001
+                    logs.append(f"SmartOLT causas PON {pd['pon']} ignorado ({type(exc).__name__}).")
+                    if "RateLimit" in type(exc).__name__:
+                        break
 
         alertas_saude_olt: list[str] = []
         if olts_afetadas and (time.monotonic() - inicio) < prazo_max_s + 2.0:
@@ -987,13 +1234,27 @@ def enriquecer_lote_com_smartolt(
             partes.append(f"{rot}: {'; '.join(itens_out)}{extra}")
 
         if portas_pon_detalhe:
-            itens_pd = [
-                f"PON {pd['pon']} ({pd['online']}/{pd['total']} online, status {pd['status_operacional']}"
-                + (f", RX médio {pd['sinal_medio']}" if pd.get("sinal_medio") else "")
-                + ")"
-                for pd in portas_pon_detalhe[:2]
-            ]
-            partes.append("Portas citadas: " + "; ".join(itens_pd))
+            itens_pd: list[str] = []
+            multi_olt = len({pd.get("olt_id") for pd in portas_pon_detalhe}) > 1
+            for pd in portas_pon_detalhe[:4]:
+                pref_olt = f"{pd['olt_name']} " if multi_olt and pd.get("olt_name") else ""
+                causas_pd: list[str] = []
+                if pd.get("power_fail"):
+                    causas_pd.append(f"{pd['power_fail']} energia")
+                if pd.get("los"):
+                    causas_pd.append(f"{pd['los']} LOS")
+                if pd.get("offline_outros"):
+                    causas_pd.append(f"{pd['offline_outros']} offline")
+                det_off = f" · {pd['offline']} offline" if pd["offline"] else ""
+                if causas_pd:
+                    det_off += f" ({' · '.join(causas_pd)})"
+                cto_pd = f", CTOs: {', '.join(pd['ctos'][:2])}" if pd.get("ctos") else ""
+                rx_pd = f", RX médio {pd['sinal_medio']}" if pd.get("sinal_medio") else ""
+                itens_pd.append(
+                    f"{pref_olt}PON {pd['pon']} ({pd['online']}/{pd['total']} online{det_off}{cto_pd}{rx_pd})"
+                )
+            extra_pd = f" (+{len(portas_pon_detalhe) - 4})" if len(portas_pon_detalhe) > 4 else ""
+            partes.append("; ".join(itens_pd) + extra_pd)
 
         if alertas_saude_olt:
             partes.append(" · ".join(alertas_saude_olt[:2]))
@@ -1026,9 +1287,11 @@ def enriquecer_lote_com_smartolt(
                 }
                 for p in outages_casadas[:5]
             ],
-            "portas_pon_detalhe": portas_pon_detalhe[:4],
+            "portas_pon_detalhe": portas_pon_detalhe[:6],
             "alertas_saude_olt": alertas_saude_olt[:4],
             "onus_cruzadas": onus_resumo_dict or None,
+            "onus_offline_pon_amostra": amostra_serials_pon,
+            "total_onus_offline_amostra": total_off_amostra,
         }
         logs.append(
             f"SmartOLT: {len(onus_cruzadas)} ONU(s) cruzada(s), "

@@ -161,6 +161,7 @@ def evento_para_payload(evento: dict[str, Any], aberto: dict[str, Any] | None = 
     hosts = evento.get("hosts") or []
     host = next((h for h in hosts if isinstance(h, dict)), {})
     host_name = str(host.get("name") or host.get("host") or "Host não identificado").strip()
+    host_ip = str(host.get("ip") or "").strip()
     event_name = str(evento.get("name") or "").strip()
     if not event_name:
         raise ValueError(f"Evento {event_id} sem nome de trigger")
@@ -182,6 +183,8 @@ def evento_para_payload(evento: dict[str, Any], aberto: dict[str, Any] | None = 
             severidade = int(aberto["event_nseverity"])
             event_name = str(aberto.get("event_name") or event_name)
             host_name = str(aberto.get("host_name") or host_name)
+            if not host_ip:
+                host_ip = str(aberto.get("host_ip") or "").strip()
             tags_json = str(aberto.get("event_tags_json") or tags_json)
             duracao = _duracao(int(aberto["_event_clock"]), int(evento["clock"]))
         except (KeyError, TypeError, ValueError, OverflowError):
@@ -196,7 +199,7 @@ def evento_para_payload(evento: dict[str, Any], aberto: dict[str, Any] | None = 
         # event.get devolve transições de estado, não as atualizações/ACKs.
         "event_update_status": "0",
         "host_name": host_name,
-        "host_ip": str(host.get("ip") or ""),
+        "host_ip": host_ip,
         "event_name": event_name,
         "event_nseverity": str(severidade),
         "event_severity": SEVERIDADES[severidade],
@@ -277,6 +280,53 @@ def enviar_evento(
     return estado
 
 
+_CACHE_IPS_HOSTS: dict[str, str] = {}
+_CACHE_IPS_EXPIRA: float = 0.0
+_CACHE_IPS_TTL_S = 900.0
+
+
+def _resolver_ip_host_evento(client: ZabbixClient, evento: dict[str, Any]) -> None:
+    """Injeta o IP principal do host no evento via cache de 15 min de ``host.get``."""
+    global _CACHE_IPS_EXPIRA
+    hosts = evento.get("hosts") or []
+    if not hosts or not isinstance(hosts[0], dict) or hosts[0].get("ip"):
+        return
+    hid = str(hosts[0].get("hostid") or "").strip()
+    hname = str(hosts[0].get("name") or hosts[0].get("host") or "").strip().lower()
+    if not hid and not hname:
+        return
+
+    agora = time.monotonic()
+    if agora >= _CACHE_IPS_EXPIRA or (hid and hid not in _CACHE_IPS_HOSTS and hname not in _CACHE_IPS_HOSTS and not _CACHE_IPS_HOSTS):
+        if hasattr(client, "get_hosts"):
+            try:
+                lista = client.get_hosts(limit=2000, with_interfaces=True) or []
+                novo_mapa: dict[str, str] = {}
+                for h in lista:
+                    if not isinstance(h, dict):
+                        continue
+                    ifaces = [i for i in (h.get("interfaces") or []) if isinstance(i, dict) and str(i.get("ip") or "").strip()]
+                    if not ifaces:
+                        continue
+                    ifaces.sort(key=lambda i: 0 if str(i.get("main") or "") == "1" else 1)
+                    ip_p = str(ifaces[0]["ip"]).strip()
+                    if h.get("hostid"):
+                        novo_mapa[str(h["hostid"]).strip()] = ip_p
+                    for campo_n in ("name", "host"):
+                        v = str(h.get(campo_n) or "").strip().lower()
+                        if v:
+                            novo_mapa[v] = ip_p
+                _CACHE_IPS_HOSTS.clear()
+                _CACHE_IPS_HOSTS.update(novo_mapa)
+                _CACHE_IPS_EXPIRA = agora + _CACHE_IPS_TTL_S
+            except Exception:  # noqa: BLE001
+                _CACHE_IPS_EXPIRA = agora + 120.0
+
+    ip_achado = _CACHE_IPS_HOSTS.get(hid) or _CACHE_IPS_HOSTS.get(hname) or ""
+    if ip_achado:
+        hosts[0]["ip"] = ip_achado
+
+
 def processar_pagina(client: ZabbixClient, estado: EstadoPoller, url: str, token: str,
                      limite: int, severidade_minima: int,
                      http_session: requests.Session | None = None) -> tuple[int, int, bool]:
@@ -297,6 +347,7 @@ def processar_pagina(client: ZabbixClient, estado: EstadoPoller, url: str, token
         if valor not in {"0", "1"}:
             raise RuntimeError(f"Evento {event_id} tem estado inválido; cursor preservado")
 
+        _resolver_ip_host_evento(client, evento)
         aberto = estado.problema_aberto(objectid) if valor == "0" and objectid else None
         payload = evento_para_payload(evento, aberto=aberto)
         alerta = payload_para_alerta(payload)

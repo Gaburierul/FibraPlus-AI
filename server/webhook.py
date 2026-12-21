@@ -3,7 +3,7 @@ Servidor que recebe alertas do Ravi e do Zabbix, analisa cada origem em lotes se
 
 Fluxo:
     Ravi --POST /ravi/webhook--> fila Ravi --+
-                                            +--> correlator --> Gemini --> mensageiro
+                                            +--> correlator --> IA (NVIDIA NIM / fallback Gemini) --> mensageiro
     Zabbix --POST /zabbix/webhook--> fila Zabbix --+
 
 Executar (na pasta do projeto):
@@ -18,9 +18,9 @@ Variáveis de ambiente (.env) — ver README, seção "Webhook":
     DEBOUNCE_MAX_S         tempo máximo de um lote (padrão 180)
     NOC_SEVERIDADE_MINIMA  0..5; descarta alertas abaixo disso (padrão: não filtra)
     NOC_USAR_IA            "false" para usar só o resumo determinístico (padrão true)
-    NOC_AI_IN_TEST_MODE    "true" para chamar Gemini em modo de teste (padrão false)
+    NOC_AI_IN_TEST_MODE    "true" para chamar IA em modo de teste (padrão false)
     NOC_AI_AUTO_SEND       "true" para incluir hipótese da IA em envios reais (padrão false)
-    + GEMINI_API_KEY / NOC_AI_MODEL e EVOLUTION_* (ver clients/whatsapp.py)
+    + NVIDIA_API_KEY / GEMINI_API_KEY / NOC_AI_PROVIDER e mensageiro (ver .env.example)
 """
 from __future__ import annotations
 
@@ -196,7 +196,7 @@ def _registrar_envio(registro: dict[str, Any]) -> None:
 
 
 def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
-    """Roda em thread separada: correlator e Gemini fazem I/O bloqueante."""
+    """Roda em thread separada: correlator, enriquecimento e chamada de IA fazem I/O bloqueante."""
     origens_lista = sorted({a.origem.strip().upper() for a in alertas if a.origem.strip()})
     cfg_filtros = filtros_store.obter()
     incluir_clientes = bool(cfg_filtros.categorias["CLIENTE"].ativo)
@@ -234,7 +234,7 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
         except Exception as exc:  # noqa: BLE001
             log.warning("Persistência de IDs #ALT ignorada por erro (%s)", type(exc).__name__)
 
-    if correlacao is not None and IXC_ENRIQUECER_WEBHOOK:
+    if correlacao is not None and IXC_ENRIQUECER_WEBHOOK and correlacao.alertas_clientes:
         try:
             logs_ixc = enriquecer_lote_com_ixc(correlacao, limite=IXC_WEBHOOK_LIMITE)
             for msg_ixc in logs_ixc:
@@ -253,6 +253,18 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
                 registro["resumo_smartolt"] = correlacao.resumo_smartolt
         except Exception as exc:  # noqa: BLE001
             log.warning("Enriquecimento SmartOLT ignorado por erro (%s)", type(exc).__name__)
+
+    # Em quedas de OLT/PON sem alertas individuais do mesmo site, cruza no IXC a amostra de
+    # ONUs offline identificada pelo SmartOLT na PON afetada + O.S. regionais abertas.
+    if correlacao is not None and IXC_ENRIQUECER_WEBHOOK and not correlacao.resumo_ixc:
+        try:
+            logs_ixc_pon = enriquecer_lote_com_ixc(correlacao, limite=IXC_WEBHOOK_LIMITE)
+            for msg_ixc in logs_ixc_pon:
+                log.info("Enriquecimento IXC (PON/OLT): %s", msg_ixc)
+            if correlacao.resumo_ixc:
+                registro["resumo_ixc"] = correlacao.resumo_ixc
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Enriquecimento IXC (PON/OLT) ignorado por erro (%s)", type(exc).__name__)
 
     usar_ia_no_lote = USAR_IA and ((MODO_TESTE and IA_NO_TESTE) or (not MODO_TESTE and IA_AUTO_ENVIO))
     if correlacao is not None:
@@ -284,13 +296,17 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
     if getattr(resultado, "provedor", ""):
         registro["provedor"] = resultado.provedor
     if MODO_TESTE and USAR_IA and not IA_NO_TESTE:
-        registro["ia_no_teste"] = "desativada; habilite NOC_AI_IN_TEST_MODE=true para permitir chamadas Gemini"
-        log.info("Modo de teste sem chamada Gemini; defina NOC_AI_IN_TEST_MODE=true para habilitar")
+        registro["ia_no_teste"] = "desativada; habilite NOC_AI_IN_TEST_MODE=true para permitir chamadas de IA"
+        log.info("Modo de teste sem chamada de IA; defina NOC_AI_IN_TEST_MODE=true para habilitar")
     if USAR_IA and not MODO_TESTE and not IA_AUTO_ENVIO:
         registro["ia_auto_envio"] = "desativada; resumo determinístico enviado"
         log.info("Hipótese da IA não incluída no envio real; use NOC_AI_AUTO_SEND=true após validar o fluxo")
     for aviso in getattr(resultado, "avisos", None) or []:
-        log.debug("Análise (info): %s", aviso)
+        if "fallback" in aviso.lower():
+            registro["fallback_ia_acionado"] = True
+            log.warning("Fallback de IA acionado: %s", aviso)
+        else:
+            log.debug("Análise (info): %s", aviso)
     for erro in resultado.erros:
         log.warning("Análise: %s", erro)
 
@@ -302,8 +318,9 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
     )
 
     if MODO_TESTE:
-        log.info("MODO_TESTE — mensagem NÃO enviada (%s, %d caracteres, ids=%s)",
-                 resultado.origem, len(resultado.mensagem), ",".join(vinculo["codigos"]) or "-")
+        log.info("MODO_TESTE — mensagem NÃO enviada (%s/%s, %d caracteres, ids=%s)",
+                 resultado.origem, resultado.provedor or "-", len(resultado.mensagem),
+                 ",".join(vinculo["codigos"]) or "-")
         registro["acao"] = "teste"
     else:
         try:
@@ -321,8 +338,8 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
                 registro["reply_to_message_id"] = reply_id
             registro["acao"] = f"enviado_{MENSAGEIRO}"
             log.info(
-                "Mensagem enviada via %s ao grupo (%s, %d caracteres, ids=%s, msg_id=%s)",
-                MENSAGEIRO, resultado.origem, len(resultado.mensagem),
+                "Mensagem enviada via %s ao grupo (%s/%s, %d caracteres, ids=%s, msg_id=%s)",
+                MENSAGEIRO, resultado.origem, resultado.provedor or "-", len(resultado.mensagem),
                 ",".join(vinculo["codigos"]) or "-", telegram_msg_id,
             )
         except Exception as exc:  # noqa: BLE001
@@ -443,10 +460,15 @@ app = FastAPI(
 @app.get("/health")
 async def health() -> dict[str, Any]:
     # O poller só precisa de status/modo_teste; métricas extras auxiliam monitoramento externo.
+    from noc.llm_provider import fallback_gemini_ativo, nvidia_configurada, provedor_webhook
+
+    prov = provedor_webhook()
     return {
         "status": "ok",
         "modo_teste": MODO_TESTE,
         "mensageiro": MENSAGEIRO,
+        "ia_provedor": "nvidia" if (prov == "nvidia" and nvidia_configurada()) else "gemini",
+        "ia_fallback_gemini": fallback_gemini_ativo(),
         "uptime_s": round(time.monotonic() - _INICIADO_MONOTONIC),
         "pendentes_ravi": AGRUPADORES["RAVI"].pendentes,
         "pendentes_zabbix": AGRUPADORES["ZABBIX"].pendentes,

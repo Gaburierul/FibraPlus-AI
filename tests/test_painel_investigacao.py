@@ -254,7 +254,7 @@ def test_painel_fastapi_rotas_e_sse(tmp_path, monkeypatch):
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     monkeypatch.setattr(painel, "store", ChatStore(tmp_path / "painel_test.sqlite3"))
 
-    def falso_agente(pergunta, *, historico_mensagens=None, modelo=None, client=None):
+    def falso_agente(pergunta, *, historico_mensagens=None, modelo=None, client=None, papel="admin"):
         yield {"tipo": "status", "texto": "Consultando..."}
         yield {"tipo": "texto", "delta": "Diagnóstico concluído."}
         yield {

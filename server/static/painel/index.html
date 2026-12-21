@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0a1428" />
   <title>FibraPlus NOC — Painel de Investigação</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=fp4" />
+  <link rel="shortcut icon" type="image/svg+xml" href="/favicon.ico?v=fp4" />
+  <link rel="stylesheet" href="/static/styles.css?v=fp4" />
   <script>
     (function () {
       var saved = localStorage.getItem("noc_theme");
@@ -24,6 +25,71 @@
   </script>
 </head>
 <body>
+  <!-- Overlay de Autenticação (User vs Admin) -->
+  <div class="auth-overlay hidden" id="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark auth-mark" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+            <path d="M6.5 23V9h9.5M6.5 15.8h7.4" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M18.2 23V9h4.6a4.2 4.2 0 0 1 0 8.4h-4.6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="25.6" cy="22.2" r="2.4" fill="var(--cyan)" />
+          </svg>
+        </div>
+        <div>
+          <h1 id="auth-title">FibraPlus NOC</h1>
+          <p class="auth-sub">Painel Operacional · Autenticação necessária</p>
+        </div>
+      </div>
+
+      <form class="auth-form" id="form-login" autocomplete="on">
+        <label class="auth-field">
+          <span>Usuário</span>
+          <input id="auth-usuario" name="username" type="text" autocomplete="username" placeholder="Digite seu usuário" required />
+        </label>
+        <label class="auth-field">
+          <span>Senha</span>
+          <input id="auth-senha" name="password" type="password" autocomplete="current-password" placeholder="Digite sua senha" required />
+        </label>
+        <div class="error-banner hidden" id="auth-erro" role="alert"></div>
+        <button class="btn-primary auth-submit" id="btn-auth-entrar" type="submit">Entrar no painel</button>
+      </form>
+      <p class="auth-foot">Acesso controlado por perfil (Operacional / Administrador).</p>
+    </div>
+  </div>
+
+  <!-- Modal de Alteração da Própria Senha -->
+  <div class="auth-overlay hidden" id="senha-modal" role="dialog" aria-modal="true" aria-labelledby="senha-modal-title">
+    <div class="auth-card">
+      <div class="auth-brand" style="margin-bottom:14px;">
+        <div>
+          <h1 id="senha-modal-title" style="font-size:17px;">Alterar minha senha</h1>
+          <p class="auth-sub">A alteração encerra automaticamente outras sessões antigas.</p>
+        </div>
+      </div>
+      <form class="auth-form" id="form-alterar-senha" autocomplete="off">
+        <label class="auth-field">
+          <span>Senha atual</span>
+          <input id="senha-atual" type="password" autocomplete="current-password" required />
+        </label>
+        <label class="auth-field">
+          <span>Nova senha (mín. 6 caracteres)</span>
+          <input id="senha-nova" type="password" minlength="6" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <label class="auth-field">
+          <span>Confirmar nova senha</span>
+          <input id="senha-confirma" type="password" minlength="6" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <div class="error-banner hidden" id="senha-modal-erro" role="alert"></div>
+        <div class="usr-ok-banner hidden" id="senha-modal-ok" role="status"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+          <button class="btn-secondary btn-sm" id="btn-fechar-senha-modal" type="button">Cancelar</button>
+          <button class="btn-primary btn-sm" id="btn-salvar-senha" type="submit">Salvar senha</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Barra Lateral -->
     <aside class="sidebar" id="sidebar">
@@ -60,7 +126,7 @@
           <button class="quick-tab-btn active" data-qtab="noc" type="button" role="tab" aria-selected="true">NOC</button>
           <button class="quick-tab-btn" data-qtab="ftth" type="button" role="tab" aria-selected="false">FTTH</button>
           <button class="quick-tab-btn" data-qtab="ravicor" type="button" role="tab" aria-selected="false">Ravicor</button>
-          <button class="quick-tab-btn" data-qtab="sistema" type="button" role="tab" aria-selected="false">Sistema</button>
+          <button class="quick-tab-btn" data-qtab="sistema" data-admin-only="true" type="button" role="tab" aria-selected="false">Sistema</button>
         </div>
 
         <div class="quick-grid" data-qtab-panel="noc">
@@ -77,13 +143,13 @@
             </svg>
             <span>Alertas ao Vivo</span>
           </button>
-          <button class="quick-btn" data-quick="filtros" type="button" title="Filtros dinâmicos do Telegram e histórico #ALT">
+          <button class="quick-btn" data-quick="filtros" data-admin-only="true" type="button" title="Filtros dinâmicos do Telegram e histórico #ALT">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <span>Filtros</span>
           </button>
-          <button class="quick-btn" data-quick="plantao" type="button" title="Relatórios de passagem de turno (.md e PDF)">
+          <button class="quick-btn" data-quick="plantao" data-admin-only="true" type="button" title="Relatórios de passagem de turno (.md e PDF)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
               <polyline points="14 2 14 8 20 8" stroke-linecap="round" stroke-linejoin="round" />
@@ -130,14 +196,14 @@
             </svg>
             <span>Sites &amp; Serviços Externos</span>
           </button>
-          <button class="quick-btn" data-quick="flow" type="button" title="Tráfego ao vivo, anomalias, eventos DDoS e saúde do coletor Flow">
+          <button class="quick-btn" data-quick="flow" data-admin-only="true" type="button" title="Tráfego ao vivo, anomalias, eventos DDoS e saúde do coletor Flow">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M12 2L3 7v6c0 5.5 3.8 10.7 9 12 5.2-1.3 9-6.5 9-12V7l-9-5z" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M8 12h2l2-3 2 6 2-3h2" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <span>Flow / DDoS</span>
           </button>
-          <button class="quick-btn" data-quick="ravicor" type="button" title="OLTs, sinal baixo, BRAS, RBL, DNS e alertas de sensores">
+          <button class="quick-btn" data-quick="ravicor" type="button" title="OLTs, sinal baixo, BRAS, DNS e alertas de sensores">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="4" width="18" height="16" rx="2" />
               <path d="M7 9h10M7 13h6M7 17h4" stroke-linecap="round" />
@@ -160,6 +226,14 @@
             </svg>
             <span>Consumo IA</span>
           </button>
+          <button class="quick-btn quick-btn-full" data-quick="usuarios" data-admin-only="true" type="button" title="Criar, editar, desativar ou redefinir senhas de usuários do painel">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Usuários &amp; Perfis</span>
+          </button>
         </div>
       </section>
 
@@ -180,10 +254,20 @@
       </section>
 
       <div class="sidebar-footer">
-        <button class="cost-pill-btn" id="btn-abrir-consumo" data-quick="consumo" type="button" title="Abrir detalhamento de consumo e custos de IA">
+        <button class="cost-pill-btn" id="btn-abrir-consumo" data-quick="consumo" data-admin-only="true" type="button" title="Abrir detalhamento de consumo e custos de IA">
           <span class="cost-pill-label">Consumo IA</span>
           <span class="cost-pill-value" id="sidebar-cost-val">Carregando...</span>
         </button>
+        <div class="user-session-bar hidden" id="user-session-bar">
+          <div class="user-session-info">
+            <span class="user-session-name" id="user-session-name">-</span>
+            <span class="user-role-pill" id="user-role-pill">Operacional</span>
+          </div>
+          <div class="user-session-actions">
+            <button class="btn-logout" id="btn-trocar-senha" type="button" title="Alterar minha senha" aria-label="Alterar minha senha">Senha</button>
+            <button class="btn-logout" id="btn-logout" type="button" title="Encerrar sessão">Sair</button>
+          </div>
+        </div>
       </div>
     </aside>
 
@@ -203,16 +287,7 @@
         </div>
 
         <div class="topbar-right">
-          <div class="model-switch" role="group" aria-label="Seleção de modelo">
-            <button class="model-opt active" data-model="gemini-4-hydrogen" type="button" title="Rápido e equilibrado para verificações do dia a dia">
-              <span class="model-name">Hydrogen</span>
-              <span class="model-hint">Rápido</span>
-            </button>
-            <button class="model-opt" data-model="gemini-4-neon" type="button" title="Raciocínio profundo para correlações complexas">
-              <span class="model-name">Neon</span>
-              <span class="model-hint">Profundo</span>
-            </button>
-          </div>
+          <div class="model-switch" role="group" aria-label="Seleção de modelo"></div>
 
           <button class="icon-btn hidden" id="btn-exportar-md" type="button" title="Exportar conversa em Markdown (.md)" aria-label="Exportar conversa em Markdown">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -299,9 +374,8 @@
           <div class="empty-header">
             <span class="empty-kicker">FIBRAPLUS NOC · INVESTIGAÇÃO OPERACIONAL</span>
             <h2>O que você quer verificar agora?</h2>
-            <p>
-              Cruze Zabbix, IXC, Ravicor, SmartOLT e a topologia VIAMS em linguagem natural ou abra
-              uma consulta direta pela barra lateral.
+            <p id="empty-subtitle">
+              Cruze Zabbix, IXC, Ravicor e SmartOLT em linguagem natural ou abra uma consulta direta pela barra lateral.
             </p>
           </div>
 
@@ -342,7 +416,7 @@
             autocomplete="off"
           ></textarea>
           <div class="composer-actions">
-            <span class="composer-meta" id="composer-meta">Modelo ativo: Hydrogen</span>
+            <span class="composer-meta" id="composer-meta">Modelo ativo: carregando...</span>
             <div class="composer-buttons">
               <button class="btn-secondary btn-sm hidden" id="btn-cancelar" type="button">Interromper</button>
               <button class="btn-primary btn-send" id="btn-enviar" type="submit" aria-label="Enviar verificação">
@@ -359,11 +433,12 @@
   </div>
 
   <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
-  <script src="/static/utils.js"></script>
-  <script src="/static/plantao.js"></script>
-  <script src="/static/filtros_alertas.js"></script>
-  <script src="/static/alertas_feed.js"></script>
-  <script src="/static/quick_panels.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/utils.js?v=fp4"></script>
+  <script src="/static/plantao.js?v=fp4"></script>
+  <script src="/static/filtros_alertas.js?v=fp4"></script>
+  <script src="/static/alertas_feed.js?v=fp4"></script>
+  <script src="/static/usuarios.js?v=fp4"></script>
+  <script src="/static/quick_panels.js?v=fp4"></script>
+  <script src="/static/app.js?v=fp5"></script>
 </body>
 </html>

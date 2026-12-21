@@ -648,7 +648,21 @@ class IXCClient:
         """Consulta Ordens de Serviço recentes em ``su_oss_chamado`` (sanitizadas LGPD)."""
         rp_safe = max(1, min(rp, 50))
         if termo_titulo and termo_titulo.strip():
-            registros = self.listar("su_oss_chamado", "titulo", termo_titulo.strip(), oper="L", rp=rp_safe)
+            termo_limpo = termo_titulo.strip()
+            try:
+                registros = self.listar("su_oss_chamado", "mensagem", termo_limpo, oper="L", rp=rp_safe)
+            except IXCErro:
+                # Fallback seguro se a instância do IXC restringir filtro LIKE em mensagem:
+                # busca os chamados recentes por status e filtra localmente.
+                alvo_st = (status or "A").strip().upper()
+                base = self.listar("su_oss_chamado", "status", alvo_st, oper="=", rp=min(50, max(rp_safe, 30)))
+                termo_low = termo_limpo.lower()
+                registros = [
+                    r for r in base
+                    if termo_low in str(r.get("mensagem") or "").lower()
+                    or termo_low in str(r.get("mensagem_resposta") or "").lower()
+                    or termo_low in str(r.get("bairro") or "").lower()
+                ][:rp_safe]
         elif status and status.strip():
             registros = self.listar("su_oss_chamado", "status", status.strip().upper(), oper="=", rp=rp_safe)
         else:

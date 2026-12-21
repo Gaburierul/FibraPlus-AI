@@ -116,6 +116,19 @@ def _checar_env(rel: _Relatorio) -> None:
         f"webhook={modelo_nvidia_webhook()} | chat={', '.join(modelos_nvidia_chat().keys())}",
     )
 
+    from noc.auth import auth_habilitada, usando_senha_padrao_admin
+
+    if not auth_habilitada():
+        rel.registrar("WARN", "Login do Painel (RBAC)", "NOC_AUTH_ENABLED=false — habilite true antes de expor no servidor")
+    elif usando_senha_padrao_admin():
+        rel.registrar(
+            "WARN",
+            "Login do Painel (RBAC)",
+            "Ativo (user/admin), mas NOC_ADMIN_PASSWORD ainda usa a senha padrão; altere no servidor",
+        )
+    else:
+        rel.registrar("OK", "Login do Painel (RBAC)", "Ativo com senha de administrador personalizada")
+
 
 def _checar_arquivos_e_sqlite(rel: _Relatorio) -> None:
     print("\n2. Persistência, Filtros e Base Topológica")
@@ -154,7 +167,7 @@ def _checar_arquivos_e_sqlite(rel: _Relatorio) -> None:
     else:
         rel.registrar("WARN", "Base topológica VIAMS", "docs/topologia/conhecimento_viams_fibraplus.md ausente")
 
-    for nome_db in ("noc_alertas.sqlite3", "painel_chat.sqlite3", "zabbix_poller.sqlite3"):
+    for nome_db in ("noc_alertas.sqlite3", "painel_chat.sqlite3", "painel_usuarios.sqlite3", "zabbix_poller.sqlite3"):
         caminho = pasta_logs / nome_db
         if not caminho.exists():
             rel.registrar("OK", nome_db, "Ainda não criado (será inicializado no boot)")

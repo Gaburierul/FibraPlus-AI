@@ -2,7 +2,7 @@
 
 /* Feed de Alertas ao Vivo no Painel Local — mesmo padrão visual HTML enviado ao Telegram. */
 (function (ns) {
-  ns.createAlertasFeed = function ({ el, esc, fmtDataCurta, abrirFiltros, investigarPrompt }) {
+  ns.createAlertasFeed = function ({ el, esc, fmtDataCurta, podeConfigurarFiltros, abrirFiltros, investigarPrompt }) {
     const fState = {
       timer: null,
       aberto: false,
@@ -118,6 +118,7 @@
     }
 
     function renderControles() {
+      const podeFiltros = typeof podeConfigurarFiltros === "function" ? Boolean(podeConfigurarFiltros()) : true;
       el.quickPanelControls.innerHTML = `
         <input class="quick-input" id="feed-busca" value="${esc(fState.busca)}" placeholder="Buscar #ALT_0042, equipamento, IP, PON ou texto..." />
         <select class="quick-select" id="feed-origem" aria-label="Origem">
@@ -132,16 +133,16 @@
           <option value="INFORMATIVO" ${fState.classificacao === "INFORMATIVO" ? "selected" : ""}>🔵 Informativo</option>
           <option value="NORMALIZADO" ${fState.classificacao === "NORMALIZADO" ? "selected" : ""}>🟢 Normalizado</option>
         </select>
-        <label class="flt-check">
+        ${podeFiltros ? `<label class="flt-check">
           <input type="checkbox" id="feed-testes" ${fState.incluirTestes ? "checked" : ""} />
           <span>Incluir modo teste</span>
-        </label>
+        </label>` : ""}
         <label class="flt-check">
           <input type="checkbox" id="feed-auto" ${fState.autoRefresh ? "checked" : ""} />
           <span>Ao vivo (5s)</span>
         </label>
         <button class="btn-primary btn-sm" id="feed-atualizar" type="button">Atualizar</button>
-        <button class="btn-secondary btn-sm" id="feed-ir-filtros" type="button">Configurar filtros</button>`;
+        ${podeFiltros ? '<button class="btn-secondary btn-sm" id="feed-ir-filtros" type="button">Configurar filtros</button>' : ""}`;
 
       const inp = document.getElementById("feed-busca");
       const selOrig = document.getElementById("feed-origem");
@@ -153,17 +154,20 @@
         fState.busca = inp.value.trim();
         fState.origem = selOrig.value;
         fState.classificacao = selCls.value;
-        fState.incluirTestes = cbTestes.checked;
+        fState.incluirTestes = cbTestes ? cbTestes.checked : false;
         carregarFeed(false);
       };
 
       document.getElementById("feed-atualizar").onclick = recarregar;
-      document.getElementById("feed-ir-filtros").onclick = () => {
-        if (abrirFiltros) abrirFiltros();
-      };
+      const btnFiltros = document.getElementById("feed-ir-filtros");
+      if (btnFiltros) {
+        btnFiltros.onclick = () => {
+          if (abrirFiltros) abrirFiltros();
+        };
+      }
       selOrig.onchange = recarregar;
       selCls.onchange = recarregar;
-      cbTestes.onchange = recarregar;
+      if (cbTestes) cbTestes.onchange = recarregar;
       cbAuto.onchange = () => {
         fState.autoRefresh = cbAuto.checked;
         agendarTimer();

@@ -12,6 +12,7 @@
     abrirFiltrosAlertas,
     abrirFeedAlertas,
     fecharFeedAlertas,
+    abrirGestaoUsuarios,
   }) {
   /* ---------------------------------------------------------------------- */
   /* Painel de Consultas Rápidas (0 tokens de IA)                           */
@@ -26,14 +27,22 @@
   }
 
   function abrirQuickPanel(modo) {
+    const adminModos = new Set(["filtros", "plantao", "flow", "consumo", "saude", "usuarios"]);
+    const ehAdmin = Boolean(state.auth && state.auth.papel === "admin");
+    if (adminModos.has(modo) && !ehAdmin) {
+      return;
+    }
     if (modo !== "feed_alertas" && fecharFeedAlertas) fecharFeedAlertas();
     state.quickMode = modo;
     state.quickPromptContext = "";
     el.quickPanel.classList.remove("hidden");
-    el.quickPanel.classList.toggle("quick-panel-tall", modo === "plantao" || modo === "filtros" || modo === "feed_alertas");
+    el.quickPanel.classList.toggle(
+      "quick-panel-tall",
+      modo === "plantao" || modo === "filtros" || modo === "feed_alertas" || modo === "usuarios"
+    );
     el.btnQuickEnviarChat.classList.toggle(
       "hidden",
-      modo === "consumo" || modo === "plantao" || modo === "filtros" || modo === "feed_alertas"
+      modo === "consumo" || modo === "plantao" || modo === "filtros" || modo === "feed_alertas" || modo === "usuarios"
     );
     document.querySelectorAll(".quick-btn, .cost-pill-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.quick === modo);
@@ -97,18 +106,21 @@
       };
       rodarFlow();
     } else if (modo === "ravicor") {
-      el.quickPanelTitle.textContent = "Rede Ravicor — OLTs, BRAS, RBL, DNS e Sensores";
+      const podeRbl = Boolean(state.auth && state.auth.permissoes && state.auth.permissoes.rbl);
+      el.quickPanelTitle.textContent = podeRbl
+        ? "Rede Ravicor — OLTs, BRAS, RBL, DNS e Sensores"
+        : "Rede Ravicor — OLTs, BRAS, DNS e Sensores";
       el.quickPanelSub.textContent = "Leitura seletiva por módulo nos dados operacionais do Ravicor v7.2.";
       el.quickPanelControls.innerHTML = `
         <div class="quick-subtabs" id="q-ravi-tabs">
           <button class="filter-pill active" data-rmodo="olts" type="button">OLTs &amp; Incidentes</button>
           <button class="filter-pill" data-rmodo="sinal_baixo" type="button">Sinal Baixo (RX)</button>
           <button class="filter-pill" data-rmodo="bras" type="button">BRAS / PPPoE</button>
-          <button class="filter-pill" data-rmodo="rbl" type="button">IPs em RBL</button>
+          ${podeRbl ? '<button class="filter-pill" data-rmodo="rbl" type="button">IPs em RBL</button>' : ""}
           <button class="filter-pill" data-rmodo="dns" type="button">DNS</button>
           <button class="filter-pill" data-rmodo="alertas" type="button">Alertas Sensores</button>
         </div>
-        <input class="quick-input" id="q-ravi-termo" placeholder="Filtrar OLT, IP público, domínio ou dispositivo..." />
+        <input class="quick-input" id="q-ravi-termo" placeholder="${podeRbl ? "Filtrar OLT, IP público, domínio ou dispositivo..." : "Filtrar OLT, domínio ou dispositivo..."}" />
         <button class="btn-primary btn-sm" id="q-ravi-go" type="button">Atualizar</button>`;
       let raviModo = "olts";
       const rodarRavi = () => executarQuickRavicor(raviModo);
@@ -142,18 +154,20 @@
           <option value="warning">Sinal Alerta (Warning)</option>
         </select>
         <input class="quick-input" id="q-so-termo" placeholder="Filtrar por nome ou ID da OLT (opcional)..." />
+        <input class="quick-input" id="q-so-pon" style="max-width:170px;" placeholder="PON/GPON (ex.: 1/4, gpon 2/1)" title="Filtra por board/port (ex.: 1/4 ou 1/2/4) ou tipo GPON/EPON" />
         <button class="btn-primary btn-sm" id="q-so-go" type="button">Atualizar</button>`;
       let soModo = "resumo";
       const inpTermo = document.getElementById("q-so-termo");
+      const inpPon = document.getElementById("q-so-pon");
       const selNivel = document.getElementById("q-so-nivel");
       const btnGo = document.getElementById("q-so-go");
       const atualizarControlesSo = () => {
         selNivel.classList.toggle("hidden", soModo !== "sinal_baixo");
         if (soModo === "buscar") {
-          inpTermo.placeholder = "Serial (início/meio/fim, ex.: 71BF), nome/login, external_id ou CTO...";
+          inpTermo.placeholder = "Serial (ex.: 71BF), nome/login, external_id ou CTO...";
           btnGo.textContent = "Buscar";
         } else {
-          inpTermo.placeholder = "Filtrar por nome ou ID da OLT (opcional)...";
+          inpTermo.placeholder = "Filtrar por OLT SmartOLT (ex.: Terenos, RRP)...";
           btnGo.textContent = "Atualizar";
         }
       };
@@ -165,8 +179,8 @@
             b.classList.toggle("active", b.dataset.somodo === soModo)
           );
           atualizarControlesSo();
-          if (soModo === "buscar" && !inpTermo.value.trim()) {
-            el.quickPanelBody.innerHTML = `<div class="live-status text-muted">Informe o serial (SN), nome/login ou external_id de uma ONU e clique em <strong>Buscar</strong> (nenhuma requisição foi disparada ainda).</div>`;
+          if (soModo === "buscar" && !inpTermo.value.trim() && !inpPon.value.trim()) {
+            el.quickPanelBody.innerHTML = `<div class="live-status text-muted">Informe o serial (SN), nome/login, CTO ou filtro de PON e clique em <strong>Buscar</strong>.</div>`;
             inpTermo.focus();
             return;
           }
@@ -176,6 +190,9 @@
       selNivel.onchange = rodarSo;
       btnGo.onclick = rodarSo;
       inpTermo.onkeydown = (e) => {
+        if (e.key === "Enter") rodarSo();
+      };
+      inpPon.onkeydown = (e) => {
         if (e.key === "Enter") rodarSo();
       };
       atualizarControlesSo();
@@ -213,6 +230,10 @@
       el.quickPanelTitle.textContent = "Filtros & Alertas do Telegram";
       el.quickPanelSub.textContent = "Sincronizado com config/filtros_alertas.json (hot-reload imediato no webhook) + histórico #ALT.";
       if (abrirFiltrosAlertas) abrirFiltrosAlertas();
+    } else if (modo === "usuarios") {
+      el.quickPanelTitle.textContent = "Usuários & Perfis de Acesso";
+      el.quickPanelSub.textContent = "Crie contas de Suporte (somente NVIDIA) ou Administrador, redefina senhas e revogue sessões em tempo real.";
+      if (abrirGestaoUsuarios) abrirGestaoUsuarios();
     } else if (modo === "consumo") {
       el.quickPanelTitle.textContent = "Consumo estimado de IA (R$)";
       el.quickPanelSub.textContent = "Tokens e custos estimados de NVIDIA NIM e Gemini (logs/envios.jsonl + histórico do painel).";
@@ -255,22 +276,35 @@
       };
       inp.focus();
     } else if (modo === "olt") {
-      el.quickPanelTitle.textContent = "Saúde PON a PON de OLT (Zabbix)";
-      el.quickPanelSub.textContent = "Consolida ONUs provisionadas, online, LOSS (-80) e DyingGasp (-90) por porta PON.";
+      el.quickPanelTitle.textContent = "PON / OLT — SmartOLT & Zabbix";
+      el.quickPanelSub.textContent = "Nomenclatura amigável SmartOLT com filtro por PON (slot/porta) e GPON/EPON, cruzada com LOSS/DyingGasp do Zabbix.";
       el.quickPanelControls.innerHTML = `
-        <select class="quick-select" id="q-olt-select"><option value="">Carregando OLTs do Zabbix...</option></select>
-        <input class="quick-input" id="q-olt-input" placeholder="Ou digite o nome da OLT..." />
+        <select class="quick-select" id="q-olt-select"><option value="">Carregando OLTs...</option></select>
+        <input class="quick-input" id="q-olt-pon" style="max-width:165px;" placeholder="PON (ex.: 1/4, 2/1)" title="Filtra por board/port (ex.: 1/4 ou 1/2/4)" />
+        <select class="quick-select" id="q-olt-tipo" aria-label="Tipo PON">
+          <option value="">Todos (GPON/EPON)</option>
+          <option value="GPON">Somente GPON</option>
+          <option value="EPON">Somente EPON</option>
+        </select>
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);white-space:nowrap;">
+          <input type="checkbox" id="q-olt-so-prob" /> Só com queda/offline
+        </label>
         <button class="btn-primary btn-sm" id="q-olt-go" type="button">Analisar OLT</button>`;
-      el.quickPanelBody.innerHTML = `<p class="text-muted m-0">Selecione uma OLT na lista ou informe o nome do equipamento.</p>`;
+      el.quickPanelBody.innerHTML = `<p class="text-muted m-0">Selecione uma OLT acima para inspecionar as portas PON/GPON (SmartOLT + Zabbix).</p>`;
       carregarListaOlts();
       const sel = document.getElementById("q-olt-select");
-      const inp = document.getElementById("q-olt-input");
-      document.getElementById("q-olt-go").onclick = () => executarQuickOlt(inp.value || sel.value);
-      sel.onchange = () => {
-        if (sel.value) {
-          inp.value = sel.value;
-          executarQuickOlt(sel.value);
-        }
+      const inpPon = document.getElementById("q-olt-pon");
+      const selTipo = document.getElementById("q-olt-tipo");
+      const chkProb = document.getElementById("q-olt-so-prob");
+      const rodarOlt = () => {
+        if (sel.value) executarQuickOlt(sel.value);
+      };
+      document.getElementById("q-olt-go").onclick = rodarOlt;
+      sel.onchange = rodarOlt;
+      selTipo.onchange = rodarOlt;
+      chkProb.onchange = rodarOlt;
+      inpPon.onkeydown = (e) => {
+        if (e.key === "Enter") rodarOlt();
       };
     }
   }
@@ -292,11 +326,12 @@
         return `<span class="badge badge-neutral">${esc(txt)}</span>`;
       };
 
+      const mostrarTipo = escopo === "todos";
       const rows = probs.length
         ? probs
             .map(
               (p) => `<tr>
-                <td>${sevBadge(p.severidade_num, p.severidade)}</td>
+                <td>${sevBadge(p.severidade_num, p.severidade)}${mostrarTipo ? ` <span class="badge badge-neutral">${p.tipo === "cliente" ? "Cliente" : "Infra"}</span>` : ""}</td>
                 <td class="mono">${esc(p.host)}</td>
                 <td>${esc(p.problema)}</td>
                 <td class="mono">${esc(p.desde)}</td>
@@ -305,15 +340,20 @@
             .join("")
         : `<tr><td colspan="4" class="text-ok-bold">Nenhum problema ativo para este filtro.</td></tr>`;
 
+      const notaOrdem = mostrarTipo
+        ? `<div class="quick-strip">Ordenação cronológica ativa (incidentes mais recentes primeiro, combinando infraestrutura e clientes).</div>`
+        : "";
+
       el.quickPanelBody.innerHTML = `
         <div class="kpi-row">
           <div class="kpi-card"><span class="kpi-label">Infra ativa</span><span class="kpi-val">${esc(d.total_infra)}</span></div>
           <div class="kpi-card"><span class="kpi-label">Clientes / ONUs</span><span class="kpi-val">${esc(d.total_clientes)}</span></div>
           <div class="kpi-card"><span class="kpi-label">Atualizado</span><span class="kpi-val" style="font-size:13px;">${esc(d.consulta_em)}</span></div>
         </div>
+        ${notaOrdem}
         <div class="table-wrap">
           <table class="noc-table">
-            <thead><tr><th>Severidade</th><th>Equipamento</th><th>Problema</th><th>Desde</th></tr></thead>
+            <thead><tr><th>Severidade${mostrarTipo ? " / Tipo" : ""}</th><th>Equipamento</th><th>Problema</th><th>Horário</th></tr></thead>
             <tbody>${rows}</tbody>
           </table>
         </div>`;
@@ -588,27 +628,121 @@
     const sel = document.getElementById("q-olt-select");
     if (!sel) return;
     try {
-      const resp = await fetch("/api/rapido/hosts?busca=OLT");
+      const resp = await fetch("/api/rapido/olts-lista");
       const d = await resp.json();
-      const hosts = (d.hosts || []).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      const olts = d.olts || [];
+      const origemRotulo = d.fonte === "smartolt" ? "SmartOLT" : "Zabbix";
       sel.innerHTML =
-        `<option value="">Selecione uma OLT (${hosts.length})...</option>` +
-        hosts.map((h) => `<option value="${esc(h.name)}">${esc(h.name)}</option>`).join("");
+        `<option value="">Selecione uma OLT (${olts.length} · ${origemRotulo})...</option>` +
+        olts
+          .map((o) => {
+            const val = o.fonte === "smartolt" ? `id:${o.id}` : o.nome;
+            const hw = o.hardware ? ` · ${o.hardware}` : "";
+            const venc = o.vencida ? " [assinatura vencida]" : "";
+            return `<option value="${esc(val)}">${esc(o.nome)}${esc(hw)}${venc}</option>`;
+          })
+          .join("");
     } catch (_) {
       sel.innerHTML = `<option value="">Não foi possível listar OLTs</option>`;
     }
   }
 
-  async function executarQuickOlt(host) {
-    const alvo = (host || "").trim();
+  async function executarQuickOlt(alvoBruto) {
+    const alvo = (alvoBruto || "").trim();
     if (!alvo) return;
-    el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consolidando PONs de ${esc(alvo)}...</div>`;
+    const pon = (document.getElementById("q-olt-pon")?.value || "").trim();
+    const ponType = (document.getElementById("q-olt-tipo")?.value || "").trim();
+    const soProb = Boolean(document.getElementById("q-olt-so-prob")?.checked);
+    el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consultando PONs da OLT...</div>`;
     try {
-      const resp = await fetch(`/api/rapido/olt-pon?host=${encodeURIComponent(alvo)}`);
+      const qs = new URLSearchParams();
+      if (alvo.startsWith("id:")) {
+        qs.set("olt_id", alvo.slice(3));
+      } else {
+        qs.set("host", alvo);
+      }
+      if (pon) qs.set("pon", pon);
+      if (ponType) qs.set("pon_type", ponType);
+      if (soProb) qs.set("somente_problema", "true");
+
+      const resp = await fetch(`/api/rapido/olt-pon?${qs.toString()}`);
       const d = await resp.json();
       if (!d.ok) throw new Error(d.erro || "Falha ao consultar OLT");
+
+      if (d.fonte === "smartolt") {
+        const olt = d.olt || {};
+        const saude = d.saude || {};
+        const tot = d.totais_pon || {};
+        const pons = d.portas_pon || [];
+        const out = d.outages || {};
+        const zbxComp = d.zabbix_complemento || null;
+        state.quickPromptContext = `Analise a OLT ${olt.name || d.host}${pon ? ` (PON ${pon})` : ""}${ponType ? ` (${ponType})` : ""}: cruze SmartOLT (portas PON, quedas, CTOs, sinal médio e saúde da OLT), Zabbix e IXC.`;
+
+        const pwrBadge =
+          saude.power_state === "on_battery"
+            ? '<span class="badge badge-danger">Em bateria</span>'
+            : saude.power_state === "normal"
+              ? '<span class="badge badge-ok">Energia normal</span>'
+              : "";
+        const zbxNota = zbxComp
+          ? `<span>Zabbix: <span class="mono">${esc(zbxComp.host)}</span> (${esc((zbxComp.totais || {}).loss ?? 0)} LOSS / ${esc((zbxComp.totais || {}).dyinggasp ?? 0)} DyingGasp)</span>`
+          : "";
+        const stripHtml = `<div class="quick-strip quick-strip-flex">
+          <strong>${esc(olt.name || d.host)}</strong>
+          ${olt.olt_hardware_version ? `<span class="badge badge-neutral">${esc(olt.olt_hardware_version)}</span>` : ""}
+          <span>Uptime <span class="mono">${esc(saude.uptime || "-")}</span></span>
+          <span>Temp. <span class="mono">${esc(saude.env_temp || "-")}</span></span>
+          ${saude.voltage != null ? `<span>Tensão <span class="mono">${esc(saude.voltage)} V</span></span>` : ""}
+          ${pwrBadge}
+          ${zbxNota}
+        </div>`;
+
+        const rows = pons.length
+          ? pons
+              .map((p) => {
+                const stUp = String(p.operational_status || "").toLowerCase() === "up";
+                const outInfo = p.outage || null;
+                const quedaHtml = outInfo
+                  ? `<span class="badge ${outInfo.causa === "los" ? "badge-danger" : "badge-warn"}">${esc(String(outInfo.causa || "").replace(/_/g, " ").toUpperCase())}</span> <span class="mono">${esc(outInfo.los)}L/${esc(outInfo.power_fail)}P/${esc(outInfo.offline)}O</span>`
+                  : Number(p.offline_onus_count || 0) > 0
+                    ? `<span class="badge badge-warn">${esc(p.offline_onus_count)} off (${esc(p.percentual_queda)}%)</span>`
+                    : `<span class="badge badge-ok">Normal</span>`;
+                const sigVal = p.average_signal != null && p.average_signal !== "" ? `${p.average_signal} dBm` : "-";
+                const ctoTxt = outInfo && outInfo.odb_names ? outInfo.odb_names.slice(0, 36) : p.description || "-";
+                return `<tr>
+                  <td class="mono"><strong>PON ${esc(p.pon)}</strong></td>
+                  <td><span class="badge badge-neutral">${esc(p.pon_type || "GPON")}</span></td>
+                  <td><span class="badge ${stUp ? "badge-ok" : "badge-danger"}">${esc(p.operational_status || "-")}</span></td>
+                  <td class="mono">${esc(p.online_onus_count ?? 0)} / ${esc(p.onus_count ?? 0)}</td>
+                  <td class="mono">${esc(sigVal)}</td>
+                  <td class="mono">${esc(p.tx_power || "-")}</td>
+                  <td>${quedaHtml}</td>
+                  <td>${esc(ctoTxt)}</td>
+                </tr>`;
+              })
+              .join("")
+          : `<tr><td colspan="8" class="text-ok-bold">Nenhuma porta PON encontrada para este filtro.</td></tr>`;
+
+        el.quickPanelBody.innerHTML = `
+          ${stripHtml}
+          <div class="kpi-row">
+            <div class="kpi-card"><span class="kpi-label">Portas PON</span><span class="kpi-val">${esc(tot.portas_filtradas ?? pons.length)} / ${esc(tot.portas_pon ?? pons.length)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">ONUs Online / Total</span><span class="kpi-val">${esc(tot.online_onus ?? 0)} / ${esc(tot.total_onus ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">ONUs Offline</span><span class="kpi-val" style="color:${tot.offline_onus ? "var(--warn)" : "var(--ok)"};">${esc(tot.offline_onus ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">PONs em queda</span><span class="kpi-val" style="color:${out.total_pons_outage ? "var(--danger)" : "var(--ok)"};">${esc(out.total_pons_outage ?? 0)}</span></div>
+          </div>
+          <div class="table-wrap">
+            <table class="noc-table">
+              <thead><tr><th>Porta PON</th><th>Tipo</th><th>Status</th><th>Online / Total</th><th>Sinal médio</th><th>TX OLT</th><th>Queda / Alerta</th><th>Descrição / CTOs</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>`;
+        return;
+      }
+
+      // Fallback Zabbix
       const tot = d.totais || {};
-      state.quickPromptContext = `Analise a saúde da OLT ${d.host}: cruze Zabbix (PONs com LOSS/DyingGasp e uplinks), SmartOLT (quedas ativas, CTOs, uptime/temperatura/bateria) e Ravicor, e verifique uma amostra de clientes afetados no IXC.`;
+      state.quickPromptContext = `Analise a saúde da OLT ${d.host}: cruze Zabbix (PONs com LOSS/DyingGasp e uplinks), SmartOLT e IXC.`;
 
       const pons = d.pons_afetadas || [];
       const rows = pons.length
@@ -631,20 +765,7 @@
         .map(([k, v]) => `<span class="badge badge-neutral">${esc(k)}: ${esc(v)}</span>`)
         .join(" ");
 
-      const soOlt = d.smartolt_olt || null;
-      const soOltBanner = soOlt
-        ? `<div class="quick-strip quick-strip-flex">
-            <strong>SmartOLT (${esc(soOlt.olt_name)}):</strong>
-            <span>Uptime <span class="mono">${esc(soOlt.uptime || "-")}</span></span>
-            <span>Temp. <span class="mono">${esc(soOlt.env_temp || "-")}</span></span>
-            ${soOlt.voltage != null ? `<span>Tensão <span class="mono">${esc(soOlt.voltage)} V</span></span>` : ""}
-            ${soOlt.power_state === "on_battery" ? '<span class="badge badge-danger">Em bateria</span>' : soOlt.power_state === "normal" ? '<span class="badge badge-ok">Energia normal</span>' : ""}
-            <span class="badge ${Number(soOlt.outages_ativas || 0) ? "badge-danger" : "badge-ok"}">${esc(soOlt.outages_ativas ?? 0)} PON(s) em queda</span>
-          </div>`
-        : "";
-
       el.quickPanelBody.innerHTML = `
-        ${soOltBanner}
         <div class="kpi-row">
           <div class="kpi-card"><span class="kpi-label">PONs</span><span class="kpi-val">${esc(tot.pons_monitoradas ?? 0)}</span></div>
           <div class="kpi-card"><span class="kpi-label">Online / Prov.</span><span class="kpi-val">${esc(tot.online ?? 0)} / ${esc(tot.provisionadas ?? 0)}</span></div>
@@ -665,6 +786,7 @@
 
   async function carregarResumoConsumoBarra() {
     if (!el.sidebarCostVal) return;
+    if (state.auth && state.auth.permissoes && !state.auth.permissoes.consumo) return;
     try {
       const resp = await fetch("/api/rapido/consumo");
       if (!resp.ok) return;
@@ -983,37 +1105,70 @@
     }
   }
 
-  async function executarQuickSitesExternos(modo = "sites_externos") {
+  async function executarQuickSitesExternos(modo = "sites_externos", categoriaAtiva = "") {
     const termo = (document.getElementById("q-ext-termo")?.value || "").trim();
     el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consultando monitoramento externo no Ravicor...</div>`;
     try {
-      const resp = await fetch(`/api/rapido/ravicor-rede?modo=${encodeURIComponent(modo)}&termo=${encodeURIComponent(termo)}`);
+      const qs = new URLSearchParams({ modo });
+      if (termo) qs.set("termo", termo);
+      if (modo === "servicos" && categoriaAtiva) qs.set("categoria", categoriaAtiva);
+      const resp = await fetch(`/api/rapido/ravicor-rede?${qs.toString()}`);
       const d = await resp.json();
       if (!d.ok) throw new Error(d.erro || "Falha ao consultar serviços externos");
 
-      state.quickPromptContext = `Analise o monitoramento externo do Ravicor (modo=${modo}${termo ? `, filtro=${termo}` : ""}), investigue eventuais falhas/latências em sites, rotas ou DNS e aponte se há impacto de borda ou serviço externo.`;
+      state.quickPromptContext = `Analise o monitoramento externo do Ravicor (modo=${modo}${termo ? `, filtro=${termo}` : ""}${categoriaAtiva ? `, categoria=${categoriaAtiva}` : ""}), investigue eventuais falhas/latências em sites, rotas ou DNS e aponte se há impacto de borda ou serviço externo.`;
 
       if (modo === "servicos") {
+        const cats = Object.entries(d.por_categoria || {});
+        const pillsCats = [
+          `<button class="filter-pill ${!categoriaAtiva ? "active" : ""}" data-dd-cat="" type="button">Todas (${esc(d.total_servicos ?? 0)})</button>`,
+          ...cats.map(
+            ([cat, qtd]) =>
+              `<button class="filter-pill ${categoriaAtiva === cat ? "active" : ""}" data-dd-cat="${esc(cat)}" type="button">${esc(cat)} (${esc(qtd)})</button>`
+          ),
+        ].join("");
+
         const rows = (d.servicos || [])
-          .map(
-            (s) => `<tr>
+          .map((s) => {
+            const sonda = s.sonda_local || null;
+            const sondaHtml = sonda
+              ? `<span class="badge ${sonda.status === "OK" ? "badge-ok" : "badge-danger"}">${esc(sonda.status)} · ${esc(sonda.valor || "-")}</span>`
+              : `<span class="text-muted">Sem sonda local</span>`;
+            const acaoHtml = sonda && sonda.sensor_id
+              ? `<button class="btn-secondary btn-sm btn-xs" data-ravi-hist="${esc(sonda.sensor_id)}" data-ravi-nome="${esc(s.nome)}" type="button">Histórico 4h</button>`
+              : `<span class="mono text-muted">${esc(s.slug || "-")}</span>`;
+            return `<tr>
               <td><strong>${esc(s.nome)}</strong></td>
               <td><span class="badge badge-neutral">${esc(s.categoria)}</span></td>
-              <td class="mono">${esc(s.slug || "-")}</td>
-            </tr>`
-          )
+              <td><span class="badge ${s.escopo === "Local" ? "badge-ok" : "badge-neutral"}">${esc(s.escopo || "Global")}</span></td>
+              <td>${sondaHtml}</td>
+              <td>${acaoHtml}</td>
+            </tr>`;
+          })
           .join("");
+
         el.quickPanelBody.innerHTML = `
           <div class="kpi-row">
             <div class="kpi-card"><span class="kpi-label">Downdetector</span><span class="kpi-val kpi-val-sm">${d.monitoramento_ativo ? '<span class="badge badge-ok">Ativo</span>' : '<span class="badge badge-warn">Inativo</span>'}</span></div>
-            <div class="kpi-card"><span class="kpi-label">Serviços monitorados</span><span class="kpi-val">${esc(d.total_servicos ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Catálogo / Exibindo</span><span class="kpi-val">${esc(d.total_filtrado ?? 0)} / ${esc(d.total_servicos ?? 0)}</span></div>
             <div class="kpi-card"><span class="kpi-label">Alertas abertos (BR)</span><span class="kpi-val">${Number(d.alertas_abertos || 0).toLocaleString("pt-BR")}</span></div>
-            <div class="kpi-card"><span class="kpi-label">UF referência</span><span class="kpi-val">${esc(d.uf_referencia || "-")}</span></div>
+            <div class="kpi-card"><span class="kpi-label">Com sonda ao vivo</span><span class="kpi-val" style="color:var(--ok);">${esc(d.com_sonda_local ?? 0)}</span></div>
+            <div class="kpi-card"><span class="kpi-label">UF / Alerta mín.</span><span class="kpi-val kpi-val-md">${esc(d.uf_referencia || "-")} · Nível ${esc(d.alerta_status_min || "-")}</span></div>
           </div>
+          <div class="quick-subtabs" style="margin-bottom:8px;flex-wrap:wrap;">${pillsCats}</div>
+          <div id="q-ext-hist-slot"></div>
           <div class="table-wrap"><table class="noc-table">
-            <thead><tr><th>Serviço</th><th>Categoria</th><th>Slug</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="3">Nenhum serviço encontrado para o filtro.</td></tr>'}</tbody>
+            <thead><tr><th>Serviço</th><th>Categoria</th><th>Escopo</th><th>Sonda local (FibraPlus)</th><th>Histórico / Slug</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5">Nenhum serviço encontrado para o filtro.</td></tr>'}</tbody>
           </table></div>`;
+
+        el.quickPanelBody.querySelectorAll("[data-dd-cat]").forEach((btn) => {
+          btn.onclick = () => executarQuickSitesExternos("servicos", btn.dataset.ddCat);
+        });
+        const slotDd = document.getElementById("q-ext-hist-slot");
+        el.quickPanelBody.querySelectorAll("[data-ravi-hist]").forEach((btn) => {
+          btn.onclick = () => carregarHistoricoSensorRavicor(btn.dataset.raviHist, btn.dataset.raviNome, slotDd);
+        });
         return;
       }
 
@@ -1321,15 +1476,17 @@
 
   async function executarQuickSmartOlt(modo = "resumo") {
     const termo = (document.getElementById("q-so-termo")?.value || "").trim();
+    const ponFiltro = (document.getElementById("q-so-pon")?.value || "").trim();
     const nivel = document.getElementById("q-so-nivel")?.value || "critical";
-    if (modo === "buscar" && !termo) {
-      el.quickPanelBody.innerHTML = `<div class="live-status text-muted">Informe o serial (SN), nome/login ou external_id para buscar no SmartOLT.</div>`;
+    if (modo === "buscar" && !termo && !ponFiltro) {
+      el.quickPanelBody.innerHTML = `<div class="live-status text-muted">Informe o serial (SN), nome/login, CTO ou filtro de PON para buscar no SmartOLT.</div>`;
       return;
     }
     el.quickPanelBody.innerHTML = `<div class="live-status"><span class="spinner"></span>Consultando SmartOLT (${esc(modo)})...</div>`;
     try {
       const qs = new URLSearchParams({ modo });
       if (termo) qs.set(modo === "buscar" ? "termo" : "olt", termo);
+      if (ponFiltro) qs.set("pon", ponFiltro);
       if (modo === "sinal_baixo") qs.set("nivel", nivel);
       const resp = await fetch(`/api/rapido/smartolt?${qs.toString()}`);
       const d = await resp.json();

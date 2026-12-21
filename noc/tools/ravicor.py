@@ -840,7 +840,8 @@ def _tool_ravicor_infra_servicos(args: dict[str, Any]) -> dict[str, Any]:
         modo = "alertas"
     termo_raw = str(args.get("termo") or "").strip()
     termo = normalizar(termo_raw)
-    limite = max(1, min(int(args.get("limite", 25)), 60))
+    max_lim = 150 if modo == "servicos" else 60
+    limite = max(1, min(int(args.get("limite", 25)), max_lim))
 
     with RavicorClient() as ravi:
         if modo == "sites_externos":
@@ -1195,30 +1196,86 @@ def _tool_ravicor_infra_servicos(args: dict[str, Any]) -> dict[str, Any]:
         if modo == "servicos":
             svcs_resp = ravi.services_list()
             cfg = ravi.services_config()
+            cat_filtro = normalizar(str(args.get("categoria") or ""))
+
+            # Cruza em 0 chamadas extras (via cache de device_topology) quais serviços têm sonda local ativa
+            sondas_por_chave: dict[str, dict[str, Any]] = {}
+            try:
+                topo = ravi.device_topology()
+                for g in (topo.get("groups") or []):
+                    if not isinstance(g, dict) or not _classificar_grupo_externo(str(g.get("name") or "")):
+                        continue
+                    for d in g.get("devices") or []:
+                        if not isinstance(d, dict):
+                            continue
+                        s0 = next((s for s in (d.get("sensors") or []) if isinstance(s, dict)), None)
+                        if not s0:
+                            continue
+                        st_cod = int(s0.get("status") or 0)
+                        sonda_info = {
+                            "sensor_id": s0.get("id"),
+                            "nome": d.get("name"),
+                            "alvo": d.get("ip"),
+                            "status": _STATUS_SENSOR_RAVICOR.get(st_cod, f"Status {st_cod}"),
+                            "valor": s0.get("value"),
+                        }
+                        chave_d = normalizar(str(d.get("name") or ""))
+                        if chave_d:
+                            sondas_por_chave[chave_d] = sonda_info
+                        if "cloud fire" in chave_d or "1.1.1.1" in str(d.get("ip") or ""):
+                            sondas_por_chave["cloudflare"] = sonda_info
+                        if "8.8.8.8" in str(d.get("ip") or ""):
+                            sondas_por_chave["google dns"] = sonda_info
+            except Exception:  # noqa: BLE001
+                pass
+
             itens = []
             por_cat: dict[str, int] = {}
+            com_sonda = 0
             for s in (svcs_resp.get("data") or []):
                 if not isinstance(s, dict):
                     continue
                 cat = str(s.get("categoria") or "Outros")
-                if termo and termo not in normalizar(f"{s.get('nome', '')} {cat} {s.get('slug', '')}"):
-                    continue
                 por_cat[cat] = por_cat.get(cat, 0) + 1
+                if cat_filtro and cat_filtro != normalizar(cat):
+                    continue
+                nome_s = str(s.get("nome") or "")
+                slug_s = str(s.get("slug") or "")
+                if termo and termo not in normalizar(f"{nome_s} {cat} {slug_s}"):
+                    continue
+                n_norm = normalizar(nome_s)
+                sonda = sondas_por_chave.get(n_norm)
+                if sonda is None:
+                    for ch_s, info_s in sondas_por_chave.items():
+                        if len(ch_s) >= 4 and (ch_s == n_norm or n_norm.startswith(ch_s + " ") or ch_s == slug_s.lower()):
+                            sonda = info_s
+                            break
+                if sonda:
+                    com_sonda += 1
                 if len(itens) < limite:
                     itens.append({
                         "id": s.get("id"),
-                        "nome": s.get("nome"),
+                        "nome": nome_s,
                         "categoria": cat,
-                        "slug": s.get("slug"),
+                        "slug": slug_s,
+                        "escopo": "Local" if int(s.get("local") or 0) == 1 else "Global",
+                        "sonda_local": sonda,
                     })
+            # Prioriza na visualização serviços que possuem sonda ao vivo local para fácil diagnóstico
+            itens.sort(key=lambda x: (0 if x.get("sonda_local") else 1, x["categoria"], x["nome"]))
             return {
                 "ok": True,
                 "modo": "servicos",
                 "monitoramento_ativo": bool(svcs_resp.get("ativo")),
                 "uf_referencia": cfg.get("minha_uf"),
+                "alerta_regional": cfg.get("alerta_regional"),
+                "alerta_status_min": cfg.get("alerta_status_min"),
+                "locais_configurados": len(cfg.get("locais") or []) if isinstance(cfg.get("locais"), list) else 0,
                 "total_servicos": svcs_resp.get("total", len(itens)),
+                "total_filtrado": len(itens),
+                "com_sonda_local": com_sonda,
                 "alertas_abertos": svcs_resp.get("alertas_abertos", 0),
-                "por_categoria": por_cat,
+                "por_categoria": dict(sorted(por_cat.items(), key=lambda kv: (-kv[1], kv[0]))),
                 "servicos": itens,
             }
 

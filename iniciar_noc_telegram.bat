@@ -71,7 +71,7 @@ echo Abrindo 3 abas em uma unica janela do Terminal do Windows ^(wt.exe^)...
 start "" wt -w noc-fibraplus ^
     new-tab --title "1. Webhook (8089)" --suppressApplicationTitle -d "%ROOT%" cmd /k ".\.venv\Scripts\python.exe -m uvicorn server.webhook:app --host 127.0.0.1 --port 8089" ; ^
     new-tab --title "2. Ngrok (8089)" --suppressApplicationTitle -d "%ROOT%" cmd /k "timeout /t 3 /nobreak > nul && %NGROK_CMD% http 8089" ; ^
-    new-tab --title "3. Poller Zabbix" --suppressApplicationTitle -d "%ROOT%" cmd /k "timeout /t 5 /nobreak > nul && .\.venv\Scripts\python.exe scripts\poller_zabbix.py --permitir-envio-real" 2>nul
+    new-tab --title "3. Poller Zabbix" --suppressApplicationTitle -d "%ROOT%" cmd /k "timeout /t 5 /nobreak > nul && .\.venv\Scripts\python.exe scripts\poller_zabbix.py --permitir-envio-real --aguardar-webhook 60" 2>nul
 if not errorlevel 1 (
     echo.
     echo Os 3 servicos foram abertos em abas na mesma janela do Terminal!
@@ -91,7 +91,7 @@ timeout /t 4 /nobreak > nul
 start "2. NOC - Tunel Ngrok (Porta 8089)" /D "%ROOT%" cmd /k "%NGROK_CMD% http 8089"
 timeout /t 4 /nobreak > nul
 
-start "3. NOC - Poller Zabbix (Envio Real)" /D "%ROOT%" cmd /k ".\.venv\Scripts\python.exe scripts\poller_zabbix.py --permitir-envio-real"
+start "3. NOC - Poller Zabbix (Envio Real)" /D "%ROOT%" cmd /k ".\.venv\Scripts\python.exe scripts\poller_zabbix.py --permitir-envio-real --aguardar-webhook 60"
 
 echo.
 echo Todos os 3 servicos foram iniciados em 3 janelas separadas!

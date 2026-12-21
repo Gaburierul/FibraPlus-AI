@@ -91,7 +91,48 @@ def obter_resumo_smartolt_para_host(
         }
 
 
-def _achatar_outages_smartolt(dados: dict[str, Any], filtro_olt_norm: str = "", limite: int = 40) -> dict[str, Any]:
+def _parsear_filtro_pon(pon_bruto: str = "", pon_type_bruto: str = "") -> tuple[str | None, str | None, str | None]:
+    """Interpreta filtros flexíveis de PON/GPON (ex.: '1/4', '1/2/4', 'gpon 2/4', 'gpon').
+
+    Retorna ``(board, port, pon_type)``. Em formato ZTE ``frame/slot/port`` (3 números,
+    como ``1/2/4``), usa os dois últimos números como ``board/port`` do SmartOLT.
+    """
+    txt = (pon_bruto or "").strip()
+    ptype = (pon_type_bruto or "").strip().upper()
+    if ptype not in {"GPON", "EPON", "XG-PON", "XGS-PON"}:
+        ptype = ""
+
+    if not ptype and txt:
+        m_tipo = re.search(r"\b(xgs?-?pon|gpon|epon)\b", txt, re.IGNORECASE)
+        if m_tipo:
+            ptype = m_tipo.group(1).upper()
+
+    board: str | None = None
+    port: str | None = None
+    if txt:
+        m3 = re.search(r"\b\d+\s*/\s*(\d+)\s*/\s*(\d+)\b", txt)
+        m2 = re.search(r"\b(\d+)\s*/\s*(\d+)\b", txt)
+        m_slot = re.search(r"(?:slot|board|placa)\s*[:=]?\s*(\d+)", txt, re.IGNORECASE)
+        m_b_only = re.fullmatch(r"(\d+)\s*/?", txt)
+        if m3:
+            board, port = m3.group(1), m3.group(2)
+        elif m2:
+            board, port = m2.group(1), m2.group(2)
+        elif m_slot:
+            board = m_slot.group(1)
+        elif m_b_only:
+            board = m_b_only.group(1)
+    return board, port, (ptype or None)
+
+
+def _achatar_outages_smartolt(
+    dados: dict[str, Any],
+    filtro_olt_norm: str = "",
+    limite: int = 40,
+    *,
+    board: str | None = None,
+    port: str | None = None,
+) -> dict[str, Any]:
     resumo_causas: dict[str, dict[str, int]] = {}
     pons_ativas: list[dict[str, Any]] = []
     for sec in dados.get("sections") or []:
@@ -111,11 +152,19 @@ def _achatar_outages_smartolt(dados: dict[str, Any], filtro_olt_norm: str = "", 
                 olt_nome = str(p.get("olt_name") or "")
                 if filtro_olt_norm and filtro_olt_norm not in normalizar(olt_nome):
                     continue
+                b_val = str(p.get("board") or "").strip()
+                p_val = str(p.get("port") or "").strip()
+                if board and b_val != str(board).strip():
+                    continue
+                if port and p_val != str(port).strip():
+                    continue
                 pons_ativas.append({
                     "causa": causa,
                     "olt_id": p.get("olt_id"),
                     "olt_name": olt_nome,
-                    "pon": f"{p.get('board', '?')}/{p.get('port', '?')}",
+                    "board": b_val,
+                    "port": p_val,
+                    "pon": f"{b_val or '?'}/{p_val or '?'}",
                     "zona": p.get("zone_name") or grp.get("sublabel") or "",
                     "descricao": p.get("pon_description") or grp.get("label") or "",
                     "total_onus": int(p.get("total_onus") or 0),
@@ -128,7 +177,7 @@ def _achatar_outages_smartolt(dados: dict[str, Any], filtro_olt_norm: str = "", 
                 })
     stale = dados.get("stale") if isinstance(dados.get("stale"), dict) else {}
     return {
-        "total_pons_outage": int(dados.get("total_pons") or len(pons_ativas)),
+        "total_pons_outage": len(pons_ativas) if (filtro_olt_norm or board or port) else int(dados.get("total_pons") or len(pons_ativas)),
         "por_causa": resumo_causas,
         "pons": pons_ativas[:limite],
         "stale_pons_mais_7d": int(stale.get("pon_count") or 0),
@@ -175,8 +224,15 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
 
     olt_alvo = str(args.get("olt") or "").strip()
     ip_alvo = str(args.get("ip") or "").strip()
-    limite = max(1, min(int(args.get("limite", 25)), 60))
+    max_lim = 160 if modo == "olt" else 60
+    limite = max(1, min(int(args.get("limite", 128 if modo == "olt" else 25)), max_lim))
     pagina = max(1, int(args.get("pagina", 1)))
+    pon_b, pon_p, pon_tipo = _parsear_filtro_pon(
+        str(args.get("pon") or ""),
+        str(args.get("pon_type") or ""),
+    )
+    board_f = str(args.get("board") or "").strip() or pon_b
+    port_f = str(args.get("port") or "").strip() or pon_p
 
     with SmartOLTClient() as so:
         olt_obj: dict[str, Any] | None = None
@@ -199,6 +255,8 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
                 bruto,
                 filtro_olt_norm="" if oid else normalizar(olt_alvo),
                 limite=limite,
+                board=board_f,
+                port=port_f,
             )
             return {"ok": True, "modo": "outages", **res, "meta": bruto.get("meta"), "cota": so.telemetria()}
 
@@ -236,7 +294,9 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
                     "voltage": up.get("voltage"),
                     "power_state": pstate,
                 })
-            outages = _achatar_outages_smartolt(out_res, filtro_olt_norm=filtro_norm, limite=limite)
+            outages = _achatar_outages_smartolt(
+                out_res, filtro_olt_norm=filtro_norm, limite=limite, board=board_f, port=port_f
+            )
             return {
                 "ok": True,
                 "modo": "resumo",
@@ -253,24 +313,63 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
             if not olt_obj:
                 return {"ok": False, "erro": "Informe o parâmetro 'olt' (nome ou ID) para modo='olt'."}
             oid = str(olt_obj["id"])
-            uptime = so.obter_olt_uptime_e_temperatura(oid)
-            pons = so.obter_portas_pon_olt(oid)
-            out_res = so.obter_outages_pon(oid)
-            uplinks = so.obter_uplinks_olt(oid) if bool(args.get("incluir_uplinks", True)) else []
-            placas = so.obter_placas_olt(oid) if bool(args.get("incluir_placas", False)) else []
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                f_up = pool.submit(so.obter_olt_uptime_e_temperatura, oid)
+                f_pons = pool.submit(so.obter_portas_pon_olt, oid)
+                f_out = pool.submit(so.obter_outages_pon, oid)
+                f_upl = pool.submit(so.obter_uplinks_olt, oid) if bool(args.get("incluir_uplinks", True)) else None
+                f_plc = pool.submit(so.obter_placas_olt, oid) if bool(args.get("incluir_placas", False)) else None
+                uptime = f_up.result()
+                pons = f_pons.result()
+                out_res = f_out.result()
+                uplinks = f_upl.result() if f_upl else []
+                placas = f_plc.result() if f_plc else []
+
+            outages_flat = _achatar_outages_smartolt(out_res, limite=40)
+            outage_por_pon = {p["pon"]: p for p in (outages_flat.get("pons") or [])}
 
             total_onus = sum(int(p.get("onus_count") or 0) for p in pons)
             online_onus = sum(int(p.get("online_onus_count") or 0) for p in pons)
-            pons_filtradas = pons
-            if bool(args.get("somente_com_problema", False)):
-                pons_filtradas = [
-                    p for p in pons
-                    if str(p.get("operational_status") or "").lower() != "up"
-                    or int(p.get("onus_count") or 0) > int(p.get("online_onus_count") or 0)
-                ]
-            pons_filtradas = sorted(
-                pons_filtradas,
-                key=lambda p: -(int(p.get("onus_count") or 0) - int(p.get("online_onus_count") or 0)),
+            pon_desc_q = normalizar(str(args.get("termo") or ""))
+
+            pons_filtradas = []
+            for p in pons:
+                b_val = str(p.get("board") or "").strip()
+                p_val = str(p.get("pon_port") or p.get("port") or "").strip()
+                pt_val = str(p.get("pon_type") or "GPON").strip().upper()
+                pon_chave = f"{b_val}/{p_val}"
+                if board_f and b_val != board_f:
+                    continue
+                if port_f and p_val != port_f:
+                    continue
+                if pon_tipo and pon_tipo not in pt_val:
+                    continue
+                tot_p = int(p.get("onus_count") or 0)
+                on_p = int(p.get("online_onus_count") or 0)
+                off_p = max(0, tot_p - on_p)
+                st_op = str(p.get("operational_status") or "")
+                out_p = outage_por_pon.get(pon_chave)
+                if bool(args.get("somente_com_problema", False)):
+                    if st_op.lower() == "up" and off_p == 0 and not out_p:
+                        continue
+                if pon_desc_q and pon_desc_q not in normalizar(f"{pon_chave} {pt_val} {p.get('description', '')}"):
+                    continue
+                pons_filtradas.append({
+                    **p,
+                    "pon": pon_chave,
+                    "pon_type": pt_val,
+                    "offline_onus_count": off_p,
+                    "percentual_queda": round(100.0 * off_p / tot_p, 1) if tot_p else 0.0,
+                    "outage": out_p,
+                })
+
+            pons_filtradas.sort(
+                key=lambda p: (
+                    0 if p.get("outage") else 1,
+                    -int(p.get("offline_onus_count") or 0),
+                    int(p.get("board") or 0) if str(p.get("board") or "").isdigit() else 999,
+                    int(p.get("pon_port") or 0) if str(p.get("pon_port") or "").isdigit() else 999,
+                )
             )
             return {
                 "ok": True,
@@ -279,6 +378,7 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
                 "saude": uptime,
                 "totais_pon": {
                     "portas_pon": len(pons),
+                    "portas_filtradas": len(pons_filtradas),
                     "total_onus": total_onus,
                     "online_onus": online_onus,
                     "offline_onus": max(0, total_onus - online_onus),
@@ -286,7 +386,7 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
                 "portas_pon": pons_filtradas[:limite],
                 "uplinks": uplinks[:30],
                 "placas": placas[:30],
-                "outages": _achatar_outages_smartolt(out_res, limite=25),
+                "outages": outages_flat,
                 "cota": so.telemetria(),
             }
 
@@ -296,6 +396,15 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
             mapa_nomes = {str(o.get("id")): o.get("name") for o in so.listar_olts()}
             itens = []
             for u in bruto.get("onus") or []:
+                b_val = str(u.get("board") or "").strip()
+                p_val = str(u.get("port") or "").strip()
+                pt_val = str(u.get("pon_type") or "GPON").strip().upper()
+                if board_f and b_val != board_f:
+                    continue
+                if port_f and p_val != port_f:
+                    continue
+                if pon_tipo and pon_tipo not in pt_val:
+                    continue
                 item = dict(u)
                 item["olt_name"] = mapa_nomes.get(str(u.get("olt_id")), str(u.get("olt_id") or ""))
                 itens.append(item)
@@ -314,8 +423,8 @@ def _tool_smartolt_olts(args: dict[str, Any]) -> dict[str, Any]:
             "page": pagina,
             "page_size": limite,
             "olt_id": olt_obj["id"] if olt_obj else None,
-            "board": args.get("board"),
-            "port": args.get("port"),
+            "board": board_f,
+            "port": port_f,
             "zone": args.get("zona") or args.get("zone"),
             "odb": args.get("odb"),
         }
@@ -375,9 +484,6 @@ def _parece_trecho_serial(texto: str) -> bool:
         tem_hex = any(c.isalpha() for c in compacto)
         return (tem_dig and tem_hex and len(compacto) >= 4) or len(compacto) in {12, 16}
     return False
-
-
-_parece_serial_onu = _parece_trecho_serial
 
 
 def _buscar_onus_smartolt_flexivel(
@@ -491,10 +597,22 @@ def _tool_smartolt_onu(args: dict[str, Any]) -> dict[str, Any]:
             zona = str(args.get("zona") or args.get("zone") or "").strip() or None
             odb = str(args.get("odb") or "").strip() or None
             vlan = str(args.get("vlan") or "").strip() or None
+            pb, pp, ptype = _parsear_filtro_pon(str(args.get("pon") or ""), str(args.get("pon_type") or ""))
+            board_f = str(args.get("board") or "").strip() or pb
+            port_f = str(args.get("port") or "").strip() or pp
+
+            def _filtrar_tipo_pon(lista_onus: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                if not ptype:
+                    return lista_onus
+                return [
+                    o for o in lista_onus
+                    if str(o.get("pon_type") or "").strip().upper() == ptype
+                ]
+
             filtros_extra = {
                 "olt_id": oid,
-                "board": args.get("board"),
-                "port": args.get("port"),
+                "board": board_f,
+                "port": port_f,
                 "zone": zona,
                 "odb": odb,
                 "vlan": vlan,
@@ -503,29 +621,31 @@ def _tool_smartolt_onu(args: dict[str, Any]) -> dict[str, Any]:
                 bruto, campo_hit, termo_limpo, campos_tentados = _buscar_onus_smartolt_flexivel(
                     so, termo, limite=limite, filtros_extra=filtros_extra
                 )
+                onus_res = _filtrar_tipo_pon([_resumir_onu_smartolt(o) for o in bruto["onus"]])
                 return {
                     "ok": True,
                     "modo": "buscar",
                     "termo_limpo": termo_limpo,
                     "campo_encontrado": campo_hit,
                     "campos_tentados": campos_tentados,
-                    "total_items": bruto["total_items"],
-                    "onus": [_resumir_onu_smartolt(o) for o in bruto["onus"]],
+                    "filtro_pon": {"board": board_f, "port": port_f, "pon_type": ptype},
+                    "total_items": len(onus_res) if ptype else bruto["total_items"],
+                    "onus": onus_res,
                     "expired_olts": bruto.get("expired_olts") or [],
                     "meta": bruto.get("meta"),
                     "cota": so.telemetria(),
                 }
-            if not any((sn, eid, nome, oid, zona, odb, vlan, args.get("board"), args.get("port"))):
+            if not any((sn, eid, nome, oid, zona, odb, vlan, board_f, port_f, ptype)):
                 return {
                     "ok": False,
-                    "erro": "Informe ao menos um filtro (termo, sn, external_id, nome, olt, zona, odb ou vlan).",
+                    "erro": "Informe ao menos um filtro (termo, sn, external_id, nome, olt, pon/GPON, zona, odb ou vlan).",
                 }
             bruto = so.listar_onus(
                 page=1,
                 page_size=limite,
                 olt_id=oid,
-                board=args.get("board"),
-                port=args.get("port"),
+                board=board_f,
+                port=port_f,
                 zone=zona,
                 odb=odb,
                 sn=sn,
@@ -533,11 +653,13 @@ def _tool_smartolt_onu(args: dict[str, Any]) -> dict[str, Any]:
                 name=nome,
                 vlan=vlan,
             )
+            onus_res = _filtrar_tipo_pon([_resumir_onu_smartolt(o) for o in bruto["onus"]])
             return {
                 "ok": True,
                 "modo": "buscar",
-                "total_items": bruto["total_items"],
-                "onus": [_resumir_onu_smartolt(o) for o in bruto["onus"]],
+                "filtro_pon": {"board": board_f, "port": port_f, "pon_type": ptype},
+                "total_items": len(onus_res) if ptype else bruto["total_items"],
+                "onus": onus_res,
                 "expired_olts": bruto.get("expired_olts") or [],
                 "meta": bruto.get("meta"),
                 "cota": so.telemetria(),

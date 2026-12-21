@@ -4,16 +4,44 @@
 
   const state = {
     conversaId: null,
-    modelo: "gemini-4-hydrogen",
+    modelo: "",
     modelos: [],
     conversas: [],
     streaming: false,
     abortCtrl: null,
     quickMode: null,
     quickPromptContext: "",
+    auth: {
+      habilitada: true,
+      autenticado: false,
+      usuario: "",
+      papel: "user",
+      permissoes: {},
+    },
   };
 
   const el = {
+    authOverlay: document.getElementById("auth-overlay"),
+    formLogin: document.getElementById("form-login"),
+    authUsuario: document.getElementById("auth-usuario"),
+    authSenha: document.getElementById("auth-senha"),
+    authErro: document.getElementById("auth-erro"),
+    btnAuthEntrar: document.getElementById("btn-auth-entrar"),
+    userSessionBar: document.getElementById("user-session-bar"),
+    userSessionName: document.getElementById("user-session-name"),
+    userRolePill: document.getElementById("user-role-pill"),
+    btnTrocarSenha: document.getElementById("btn-trocar-senha"),
+    btnLogout: document.getElementById("btn-logout"),
+    senhaModal: document.getElementById("senha-modal"),
+    formAlterarSenha: document.getElementById("form-alterar-senha"),
+    senhaAtual: document.getElementById("senha-atual"),
+    senhaNova: document.getElementById("senha-nova"),
+    senhaConfirma: document.getElementById("senha-confirma"),
+    senhaModalErro: document.getElementById("senha-modal-erro"),
+    senhaModalOk: document.getElementById("senha-modal-ok"),
+    btnFecharSenhaModal: document.getElementById("btn-fechar-senha-modal"),
+    btnSalvarSenha: document.getElementById("btn-salvar-senha"),
+    emptySubtitle: document.getElementById("empty-subtitle"),
     sidebar: document.getElementById("sidebar"),
     backdrop: document.getElementById("sidebar-backdrop"),
     btnMenuMobile: document.getElementById("btn-menu-mobile"),
@@ -61,11 +89,17 @@
     esc,
     fmtDataCurta,
   });
+  const { abrirGestaoUsuarios } = window.NocPainel.createUsuarios({
+    el,
+    esc,
+    fmtDataCurta,
+  });
   let abrirQuickPanelRef = null;
   const { abrirFeedAlertas, fecharFeedAlertas } = window.NocPainel.createAlertasFeed({
     el,
     esc,
     fmtDataCurta,
+    podeConfigurarFiltros: () => Boolean(state.auth && state.auth.permissoes && state.auth.permissoes.filtros_telegram),
     abrirFiltros: () => abrirQuickPanelRef && abrirQuickPanelRef("filtros"),
     investigarPrompt: (promptTexto) => {
       fecharQuickPanel();
@@ -85,11 +119,130 @@
       abrirFiltrosAlertas,
       abrirFeedAlertas,
       fecharFeedAlertas,
+      abrirGestaoUsuarios,
     });
   abrirQuickPanelRef = abrirQuickPanel;
 
   function scrollToBottom() {
     el.chatFeed.scrollTop = el.chatFeed.scrollHeight;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Autenticação e Permissões (User vs Admin)                              */
+  /* ---------------------------------------------------------------------- */
+
+  function ehAdmin() {
+    return Boolean(state.auth && state.auth.papel === "admin");
+  }
+
+  function temPermissao(chave) {
+    return Boolean(state.auth && state.auth.permissoes && state.auth.permissoes[chave]);
+  }
+
+  function exibirTelaLogin(mensagemErro = "") {
+    if (state.abortCtrl) state.abortCtrl.abort();
+    fecharQuickPanel();
+    state.auth.autenticado = false;
+    document.body.classList.add("auth-locked");
+    if (el.authOverlay) el.authOverlay.classList.remove("hidden");
+    if (el.authErro) {
+      el.authErro.textContent = mensagemErro || "";
+      el.authErro.classList.toggle("hidden", !mensagemErro);
+    }
+    if (el.authSenha) el.authSenha.value = "";
+    if (el.authUsuario) {
+      el.authUsuario.focus();
+      el.authUsuario.select();
+    }
+  }
+
+  function ocultarTelaLogin() {
+    document.body.classList.remove("auth-locked");
+    if (el.authOverlay) el.authOverlay.classList.add("hidden");
+    if (el.authErro) {
+      el.authErro.textContent = "";
+      el.authErro.classList.add("hidden");
+    }
+  }
+
+  function aplicarPermissoesInterface() {
+    const admin = ehAdmin();
+    document.querySelectorAll('[data-admin-only="true"]').forEach((node) => {
+      node.classList.toggle("hidden", !admin);
+    });
+    const abaSalva = localStorage.getItem("noc_quick_tab") || "noc";
+    definirAbaRapida(!admin && abaSalva === "sistema" ? "noc" : abaSalva);
+    if (el.emptySubtitle) {
+      el.emptySubtitle.textContent = admin
+        ? "Cruze Zabbix, IXC, Ravicor, SmartOLT e a topologia VIAMS em linguagem natural ou abra uma consulta direta pela barra lateral."
+        : "Cruze Zabbix, IXC, Ravicor e SmartOLT em linguagem natural ou abra uma consulta direta pela barra lateral.";
+    }
+    if (el.userSessionBar) {
+      const mostrarBarra = Boolean(state.auth.autenticado);
+      el.userSessionBar.classList.toggle("hidden", !mostrarBarra);
+      if (el.userSessionName) el.userSessionName.textContent = state.auth.usuario || "-";
+      if (el.userRolePill) {
+        el.userRolePill.textContent = admin ? "Admin" : "Suporte";
+        el.userRolePill.classList.toggle("admin", admin);
+      }
+      if (el.btnLogout) {
+        el.btnLogout.classList.toggle("hidden", !state.auth.habilitada);
+      }
+      if (el.btnTrocarSenha) {
+        el.btnTrocarSenha.classList.toggle("hidden", !state.auth.habilitada);
+      }
+    }
+  }
+
+  async function inicializarSessao() {
+    try {
+      const resp = await fetch("/api/auth/me");
+      if (!resp.ok) {
+        exibirTelaLogin("Não foi possível verificar a sessão.");
+        return;
+      }
+      const dados = await resp.json();
+      state.auth = {
+        habilitada: Boolean(dados.auth_habilitada),
+        autenticado: Boolean(dados.autenticado),
+        usuario: dados.usuario || "",
+        papel: dados.papel || "user",
+        permissoes: dados.permissoes || {},
+      };
+      if (!state.auth.autenticado) {
+        exibirTelaLogin();
+        return;
+      }
+      ocultarTelaLogin();
+      aplicarPermissoesInterface();
+      await carregarConfig();
+      await carregarConversas();
+      if (temPermissao("consumo")) {
+        carregarResumoConsumoBarra();
+      }
+    } catch (_) {
+      exibirTelaLogin("Falha de conexão com o servidor do painel.");
+    }
+  }
+
+  async function realizarLogout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch (_) {
+      // ignora erro de rede ao limpar sessão local
+    }
+    state.conversaId = null;
+    state.conversas = [];
+    state.modelos = [];
+    state.modelo = "";
+    el.listaConversas.innerHTML = "";
+    el.historyCount.textContent = "0";
+    el.messagesContainer.innerHTML = "";
+    el.emptyState.classList.remove("hidden");
+    el.tituloAtivo.textContent = "Nova verificação";
+    if (el.modelSwitch) el.modelSwitch.innerHTML = "";
+    if (el.statusIntegracoes) el.statusIntegracoes.innerHTML = "";
+    exibirTelaLogin();
   }
 
   /* ---------------------------------------------------------------------- */
@@ -125,7 +278,8 @@
     const botoes = document.querySelectorAll(".quick-tab-btn[data-qtab]");
     const paineis = document.querySelectorAll("[data-qtab-panel]");
     if (!botoes.length) return;
-    const existe = Array.from(botoes).some((b) => b.dataset.qtab === tabId);
+    const bloqueada = tabId === "sistema" && !ehAdmin();
+    const existe = !bloqueada && Array.from(botoes).some((b) => b.dataset.qtab === tabId);
     const ativa = existe ? tabId : "noc";
     botoes.forEach((b) => {
       const on = b.dataset.qtab === ativa;
@@ -180,8 +334,19 @@
   async function carregarConfig() {
     try {
       const resp = await fetch("/api/config");
+      if (resp.status === 401) {
+        exibirTelaLogin("Sessão expirada. Faça login novamente.");
+        return;
+      }
       if (!resp.ok) return;
       const cfg = await resp.json();
+      if (cfg.papel) {
+        state.auth.papel = cfg.papel;
+        state.auth.usuario = cfg.usuario || state.auth.usuario;
+        state.auth.permissoes = cfg.permissoes || state.auth.permissoes;
+        state.auth.habilitada = cfg.auth_habilitada !== undefined ? Boolean(cfg.auth_habilitada) : state.auth.habilitada;
+        aplicarPermissoesInterface();
+      }
       if (Array.isArray(cfg.modelos) && cfg.modelos.length) {
         state.modelos = cfg.modelos;
         renderizarSeletorModelos(cfg.modelos);
@@ -193,9 +358,9 @@
         ["ixc", "IXC"],
         ["ravicor", "Ravicor"],
         ["smartolt", "SmartOLT"],
-        ["topologia", "Topologia"],
-        integ.nvidia ? ["nvidia", "NVIDIA"] : ["gemini", "Gemini"],
       ];
+      if (ehAdmin() && "topologia" in integ) nomes.push(["topologia", "Topologia"]);
+      nomes.push(integ.nvidia || !ehAdmin() ? ["nvidia", "NVIDIA"] : ["gemini", "Gemini"]);
       el.statusIntegracoes.innerHTML = nomes
         .map(
           ([k, label]) =>
@@ -210,6 +375,10 @@
   async function carregarConversas(busca = "") {
     const url = busca ? `/api/conversas?busca=${encodeURIComponent(busca)}` : "/api/conversas";
     const resp = await fetch(url);
+    if (resp.status === 401) {
+      exibirTelaLogin("Sessão expirada. Faça login novamente.");
+      return;
+    }
     if (!resp.ok) return;
     const data = await resp.json();
     state.conversas = data.conversas || [];
@@ -312,7 +481,7 @@
   }
 
   function aprofundarComNeon() {
-    if (state.streaming) return;
+    if (state.streaming || !temPermissao("modelos_pagos")) return;
     definirModelo("gemini-4-neon");
     enviarPergunta(
       "Aprofunde a análise anterior com o Neon: verifique métricas atuais e séries temporais dos equipamentos críticos ou pendentes, avalie correlações técnicas reais (enlaces, PONs ou IXC quando aplicável) e consolide o diagnóstico completo."
@@ -379,7 +548,8 @@
     const chip = msg.papel === "assistant" && msg.modelo
       ? `<span class="model-chip">${esc(nomeModeloCurto(msg.modelo))}</span>`
       : "";
-    const ehHydrogen = msg.papel === "assistant" && !(msg.modelo || "").includes("neon");
+    const podeNeon = temPermissao("modelos_pagos");
+    const ehHydrogen = podeNeon && msg.papel === "assistant" && !(msg.modelo || "").includes("neon");
     const deepBtn = ehHydrogen
       ? `<button class="btn-copy-md btn-deep-neon" type="button" title="Reanalisar e aprofundar com Gemini 4 Neon">Aprofundar com Neon</button>`
       : "";
@@ -388,7 +558,7 @@
       : "";
     const ferrHtml = msg.papel === "assistant" ? criarHtmlFerramentas(msg.ferramentas, false) : "";
     const tok = msg.tokens || {};
-    const custo = msg.custo_estimado || null;
+    const custo = temPermissao("consumo") ? (msg.custo_estimado || null) : null;
     const custoTxt = custo && typeof custo.brl === "number"
       ? `<span>Custo est.: ${esc(fmtBrl(custo.brl))}</span>`
       : "";
@@ -461,6 +631,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ titulo: "Nova verificação", modelo: state.modelo }),
       });
+      if (respCria.status === 401) {
+        exibirTelaLogin("Sessão expirada. Faça login novamente.");
+        return;
+      }
       if (!respCria.ok) return;
       const nova = await respCria.json();
       state.conversaId = nova.id;
@@ -523,6 +697,10 @@
         signal: state.abortCtrl.signal,
       });
 
+      if (resp.status === 401) {
+        exibirTelaLogin("Sessão expirada. Faça login novamente.");
+        return;
+      }
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         throw new Error(errData.detail || `Erro HTTP ${resp.status}`);
@@ -602,9 +780,10 @@
               }
               if (ev.tokens && ev.tokens.total_tokens) {
                 footerEl.classList.remove("hidden");
-                const custoSpan = ev.custo_estimado && typeof ev.custo_estimado.brl === "number"
-                  ? `<span>Custo est.: ${esc(fmtBrl(ev.custo_estimado.brl))}</span>`
-                  : "";
+                const custoSpan =
+                  temPermissao("consumo") && ev.custo_estimado && typeof ev.custo_estimado.brl === "number"
+                    ? `<span>Custo est.: ${esc(fmtBrl(ev.custo_estimado.brl))}</span>`
+                    : "";
                 const thoughtSpan = ev.tokens.total_thought_tokens
                   ? ` · raciocínio ${esc(ev.tokens.total_thought_tokens)}`
                   : "";
@@ -613,7 +792,7 @@
                   <span>Tokens: ${esc(ev.tokens.total_tokens)} (entrada ${esc(ev.tokens.total_input_tokens || 0)} · saída ${esc(ev.tokens.total_output_tokens || 0)}${thoughtSpan})</span>
                   ${custoSpan}`;
               }
-              if (deepBtn && !(ev.modelo || state.modelo || "").includes("neon")) {
+              if (deepBtn && temPermissao("modelos_pagos") && !(ev.modelo || state.modelo || "").includes("neon")) {
                 deepBtn.classList.remove("hidden");
                 deepBtn.onclick = aprofundarComNeon;
               }
@@ -645,7 +824,7 @@
       el.btnEnviar.disabled = false;
       el.btnCancelar.classList.add("hidden");
       await carregarConversas(el.buscaConversas.value);
-      carregarResumoConsumoBarra();
+      if (temPermissao("consumo")) carregarResumoConsumoBarra();
       scrollToBottom();
     }
   }
@@ -771,11 +950,119 @@
     if (state.abortCtrl) state.abortCtrl.abort();
   });
 
+  if (el.formLogin) {
+    el.formLogin.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const usuario = (el.authUsuario ? el.authUsuario.value : "").trim();
+      const senha = el.authSenha ? el.authSenha.value : "";
+      if (!usuario || !senha) return;
+      if (el.btnAuthEntrar) el.btnAuthEntrar.disabled = true;
+      if (el.authErro) el.authErro.classList.add("hidden");
+      try {
+        const resp = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ usuario, senha }),
+        });
+        const dados = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (el.authErro) {
+            el.authErro.textContent = dados.detail || "Usuário ou senha inválidos.";
+            el.authErro.classList.remove("hidden");
+          }
+          if (el.authSenha) {
+            el.authSenha.value = "";
+            el.authSenha.focus();
+          }
+          return;
+        }
+        state.auth = {
+          habilitada: true,
+          autenticado: true,
+          usuario: dados.usuario || usuario,
+          papel: dados.papel || "user",
+          permissoes: dados.permissoes || {},
+        };
+        ocultarTelaLogin();
+        aplicarPermissoesInterface();
+        await carregarConfig();
+        await carregarConversas();
+        if (temPermissao("consumo")) carregarResumoConsumoBarra();
+      } catch (_) {
+        if (el.authErro) {
+          el.authErro.textContent = "Erro de conexão ao autenticar.";
+          el.authErro.classList.remove("hidden");
+        }
+      } finally {
+        if (el.btnAuthEntrar) el.btnAuthEntrar.disabled = false;
+      }
+    });
+  }
+
+  if (el.btnLogout) {
+    el.btnLogout.addEventListener("click", realizarLogout);
+  }
+
+  function abrirModalSenha() {
+    if (!el.senhaModal) return;
+    if (el.senhaAtual) el.senhaAtual.value = "";
+    if (el.senhaNova) el.senhaNova.value = "";
+    if (el.senhaConfirma) el.senhaConfirma.value = "";
+    if (el.senhaModalErro) el.senhaModalErro.classList.add("hidden");
+    if (el.senhaModalOk) el.senhaModalOk.classList.add("hidden");
+    el.senhaModal.classList.remove("hidden");
+    if (el.senhaAtual) el.senhaAtual.focus();
+  }
+
+  function fecharModalSenha() {
+    if (el.senhaModal) el.senhaModal.classList.add("hidden");
+  }
+
+  if (el.btnTrocarSenha) el.btnTrocarSenha.addEventListener("click", abrirModalSenha);
+  if (el.btnFecharSenhaModal) el.btnFecharSenhaModal.addEventListener("click", fecharModalSenha);
+  if (el.formAlterarSenha) {
+    el.formAlterarSenha.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const atual = el.senhaAtual ? el.senhaAtual.value : "";
+      const nova = el.senhaNova ? el.senhaNova.value : "";
+      const conf = el.senhaConfirma ? el.senhaConfirma.value : "";
+      if (el.senhaModalErro) el.senhaModalErro.classList.add("hidden");
+      if (el.senhaModalOk) el.senhaModalOk.classList.add("hidden");
+      if (nova !== conf) {
+        if (el.senhaModalErro) {
+          el.senhaModalErro.textContent = "A confirmação da nova senha não confere.";
+          el.senhaModalErro.classList.remove("hidden");
+        }
+        return;
+      }
+      if (el.btnSalvarSenha) el.btnSalvarSenha.disabled = true;
+      try {
+        const resp = await fetch("/api/auth/alterar-senha", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ senha_atual: atual, nova_senha: nova }),
+        });
+        const dados = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (el.senhaModalErro) {
+            el.senhaModalErro.textContent = dados.detail || "Não foi possível atualizar a senha.";
+            el.senhaModalErro.classList.remove("hidden");
+          }
+          return;
+        }
+        if (el.senhaModalOk) {
+          el.senhaModalOk.textContent = "Senha atualizada com sucesso.";
+          el.senhaModalOk.classList.remove("hidden");
+        }
+        setTimeout(fecharModalSenha, 900);
+      } finally {
+        if (el.btnSalvarSenha) el.btnSalvarSenha.disabled = false;
+      }
+    });
+  }
+
   // Boot
   definirPaleta(document.documentElement.getAttribute("data-palette") || localStorage.getItem("noc_palette") || "azul");
   definirAbaRapida(localStorage.getItem("noc_quick_tab") || "noc");
-  definirModelo(state.modelo);
-  carregarConfig();
-  carregarConversas();
-  carregarResumoConsumoBarra();
+  inicializarSessao();
 })();
