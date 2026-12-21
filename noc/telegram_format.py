@@ -14,9 +14,11 @@ Princípios:
 from __future__ import annotations
 
 import html
+import os
 import re
 from datetime import datetime
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from noc.correlator import ORDEM_CLASSIFICACAO, Correlacao, Incidente, Ocorrencia
 
@@ -117,6 +119,154 @@ def _duracao_ocorrencia(o: Ocorrencia) -> str:
     return ""
 
 
+def _url_evento_zabbix(o: Ocorrencia) -> str:
+    """Monta link direto do evento no Zabbix (tr_events.php) quando trigger_id e event_id existem."""
+    trig = str(getattr(o, "trigger_id", "") or "").strip()
+    ev = str(getattr(o, "event_id", "") or "").strip()
+    if not (trig.isdigit() and ev.isdigit()):
+        return ""
+    zbx_url = os.getenv("ZABBIX_URL", "").strip()
+    if not zbx_url:
+        return ""
+    partes = urlsplit(zbx_url)
+    if partes.scheme not in {"http", "https"} or not partes.hostname or partes.username or partes.password:
+        return ""
+    caminho = re.sub(r"/api_jsonrpc\.php$", "", partes.path or "", flags=re.IGNORECASE).rstrip("/")
+    base = f"{partes.scheme}://{partes.netloc}{caminho}"
+    return f"{base}/tr_events.php?triggerid={trig}&eventid={ev}"
+
+
+def _formatar_alcance_texto(alcance: dict[str, Any] | None) -> str:
+    pontas = (alcance or {}).get("pontas") or []
+    if not pontas:
+        return ""
+    partes: list[str] = []
+    for p in pontas[:2]:
+        host = _esc(p.get("host_curto") or p.get("host") or "", 40)
+        if not host:
+            continue
+        st = "online" if p.get("online") else "offline"
+        hora = _esc(p.get("horario") or "", 12)
+        antes = " (<i>antes do alerta</i>)" if p.get("antes_do_alerta") else ""
+        partes.append(f"{host} {st} às <code>{hora}</code>{antes}" if hora else f"{host} {st}{antes}")
+    return " · ".join(partes)
+
+
+def _linhas_topologia_cabecalho_html(o: Ocorrencia) -> list[str]:
+    """Linhas curtas de rota, portador, BGP, OLTs dependentes e alcance para o card individual."""
+    ctx = getattr(o, "contexto_topologico", None) or {}
+    linhas: list[str] = []
+
+    rota = ctx.get("rota_afetada") or {}
+    if rota:
+        pa = _esc(rota.get("ponta_a_curto") or rota.get("ponta_a") or "", 40)
+        pb = _esc(rota.get("ponta_b_curto") or rota.get("ponta_b") or "", 40)
+        oper = _esc(rota.get("operadora") or "", 30)
+        gbps = _esc(rota.get("capacidade_gbps") or "", 12)
+        ia = _esc(rota.get("interface_a") or "", 40)
+        ib = _esc(rota.get("interface_b") or "", 40)
+        meta_rota = " ".join(p for p in (oper, f"{gbps} Gbps" if gbps else "") if p)
+        ifaces_txt = f"<code>{ia} ↔ {ib}</code>" if (ia and ib) else (f"<code>{ia}</code>" if ia else "")
+        pedacos = [f"<code>{pa} × {pb}</code>"]
+        if meta_rota:
+            pedacos.append(meta_rota)
+        if ifaces_txt:
+            pedacos.append(ifaces_txt)
+        linhas.append(f"<b>Rota:</b> {' · '.join(pedacos)}")
+
+    portador = str(ctx.get("portador") or "").strip()
+    if portador:
+        linhas.append(f"<b>Portador:</b> <code>{_esc(portador, 40)}</code>")
+
+    grp_bgp = ctx.get("grupo_bgp") or {}
+    if grp_bgp:
+        p_bgp: list[str] = []
+        if grp_bgp.get("operadora"):
+            p_bgp.append(_esc(grp_bgp["operadora"], 30))
+        if grp_bgp.get("capacidade_gbps"):
+            p_bgp.append(f"{_esc(grp_bgp['capacidade_gbps'], 12)} Gbps")
+        if grp_bgp.get("asn"):
+            p_bgp.append(f"AS{_esc(grp_bgp['asn'], 15)}")
+        if grp_bgp.get("idle_admin"):
+            p_bgp.append("<b>Idle(Admin) na base</b>")
+        if p_bgp:
+            linhas.append(f"<b>Sessão BGP:</b> {' · '.join(p_bgp)}")
+
+    circ = ctx.get("circuito_capacidade") or {}
+    if circ:
+        p_circ: list[str] = []
+        if circ.get("id"):
+            p_circ.append(f"<code>{_esc(circ['id'], 24)}</code>")
+        oper_c = _esc(circ.get("operadora") or "", 30)
+        gbps_c = _esc(circ.get("capacidade_gbps") or "", 12)
+        if oper_c or gbps_c:
+            p_circ.append(" ".join(x for x in (oper_c, f"{gbps_c} Gbps" if gbps_c else "") if x))
+        if circ.get("escopo"):
+            p_circ.append(_esc(circ["escopo"], 24))
+        if p_circ:
+            linhas.append(f"<b>Circuito:</b> {' · '.join(p_circ)}")
+
+    olts_dep = ctx.get("olts_pppoe_dependentes") or []
+    if olts_dep:
+        linhas.append(f"<b>OLTs dependentes:</b> {_esc(', '.join(olts_dep[:4]), 140)}")
+
+    alc_txt = _formatar_alcance_texto(getattr(o, "alcance", None))
+    if alc_txt:
+        linhas.append(f"<b>Alcance:</b> {alc_txt}")
+    return linhas
+
+
+def _bloco_analise_rapida_html(o: Ocorrencia) -> str:
+    """Blockquote determinístico com contingência OSPF (N-1 + SPOF), motivo provável e ação sugerida."""
+    if o.estado == "RESOLVIDO":
+        return ""
+    ctx = getattr(o, "contexto_topologico", None) or {}
+    diag = getattr(o, "diagnostico_deterministico", None) or {}
+    cont = ctx.get("contingencia_ospf") or {}
+    linhas: list[str] = []
+
+    alts = cont.get("alternativas") or []
+    if alts:
+        tot_alt = int(cont.get("total_alternativas") or len(alts))
+        linhas.append(f"• <b>Alternativas OSPF ({tot_alt}):</b> {_esc(' / '.join(alts[:4]), 220)}")
+        restam = int(cont.get("restam_se_outra_cair") or 0)
+        nos_spof = cont.get("nos_compartilhados") or []
+        nota_n1 = f"Se outra cair: restam <b>{restam}</b> alternativa(s) lógica(s)"
+        if nos_spof:
+            nota_n1 += f" · ⚠️ compartilham <code>{_esc(', '.join(nos_spof[:2]), 60)}</code> (independência física a confirmar)"
+        linhas.append(f"• <i>{nota_n1}</i>")
+
+    if diag.get("motivo_suspeito"):
+        linhas.append(f"• <b>Motivo provável:</b> {_esc(diag['motivo_suspeito'], 180)}")
+    if diag.get("acao_recomendada"):
+        linhas.append(f"• <b>Ação sugerida:</b> {_esc(diag['acao_recomendada'], 200)}")
+
+    if not linhas:
+        return ""
+    return "<blockquote><b>Análise rápida</b>\n" + "\n".join(linhas) + "</blockquote>"
+
+
+def _bloco_ja_ativos_area_html(
+    correlacao: Correlacao, *, incluir_id: bool, eh_normalizacao: bool = False
+) -> str:
+    ativos_area = getattr(correlacao, "ja_ativos_mesma_area", None) or []
+    if not ativos_area:
+        return ""
+    linhas: list[str] = []
+    for item in ativos_area[:4]:
+        cod = _tag_id(str(item.get("codigo") or ""), incluir_id=incluir_id)
+        cod_pref = f"{cod} · " if cod else ""
+        eq = _esc(item.get("equipamento") or "", 60)
+        prob = _esc(item.get("problema") or "", 120)
+        desde = str(item.get("aberto_em") or "").strip()
+        desde_fmt = f" <i>(desde {_esc(desde[11:16], 10)})</i>" if len(desde) >= 16 else ""
+        linhas.append(f"• {cod_pref}<code>{eq}</code> · {prob}{desde_fmt}")
+    if not linhas:
+        return ""
+    titulo = "Ainda ativo na mesma área" if eh_normalizacao else "Já ativo antes na mesma área"
+    return f"<blockquote><b>{titulo}</b>\n" + "\n".join(linhas) + "</blockquote>"
+
+
 def _bloco_ia_html(analise: Optional[Any], motivo: str) -> str:
     if analise and getattr(analise, "causa_raiz_provavel", "") and getattr(analise, "evidencias", None):
         causa = analise.causa_raiz_provavel.strip()
@@ -200,6 +350,13 @@ def _formatar_ocorrencia_unica_html(
     else:
         linhas.append(f"<b>Evento:</b> {evento_txt}")
 
+    linhas.extend(_linhas_topologia_cabecalho_html(o))
+
+    analise_rapida = _bloco_analise_rapida_html(o)
+    if analise_rapida:
+        linhas.append("")
+        linhas.append(analise_rapida)
+
     detalhes: list[str] = []
     nivel_valido = o.nivel and o.nivel not in {"Desconhecido", "Not classified"}
     estado_txt = f"{o.estado} ({o.vezes}x no lote)" if o.vezes > 1 else o.estado
@@ -230,6 +387,11 @@ def _formatar_ocorrencia_unica_html(
         if tags_irm:
             linhas.append(f"<i>ℹ️ Ainda abertos do lote original: {tags_irm}{suf_irm}</i>")
 
+    ja_area = _bloco_ja_ativos_area_html(correlacao, incluir_id=incluir_id, eh_normalizacao=eh_res)
+    if ja_area:
+        linhas.append("")
+        linhas.append(ja_area)
+
     enr = _bloco_enriquecimento_html(correlacao)
     if enr:
         linhas.append("")
@@ -239,6 +401,11 @@ def _formatar_ocorrencia_unica_html(
     if ia_txt:
         linhas.append("")
         linhas.append(ia_txt)
+
+    url_zbx = _url_evento_zabbix(o)
+    if url_zbx:
+        linhas.append("")
+        linhas.append(f'🔗 <a href="{html.escape(url_zbx, quote=True)}">Abrir evento no Zabbix</a>')
 
     return "\n".join(linhas)
 
@@ -303,10 +470,67 @@ def _formatar_grupo_html(
         st_badge = " <b>[NORMALIZADO]</b>" if o.estado == "RESOLVIDO" else (
             " <b>[OSCILANDO]</b>" if o.estado == "OSCILANDO" else ""
         )
-        itens.append(
+        url_zbx = _url_evento_zabbix(o)
+        link_txt = f' · <a href="{html.escape(url_zbx, quote=True)}">Zabbix</a>' if url_zbx else ""
+
+        sublinhas: list[str] = []
+        ctx = getattr(o, "contexto_topologico", None) or {}
+        rota = ctx.get("rota_afetada") or {}
+        if rota:
+            pa = _esc(rota.get("ponta_a_curto") or rota.get("ponta_a") or "", 35)
+            pb = _esc(rota.get("ponta_b_curto") or rota.get("ponta_b") or "", 35)
+            oper = _esc(rota.get("operadora") or "", 25)
+            gbps = _esc(rota.get("capacidade_gbps") or "", 10)
+            ia = _esc(rota.get("interface_a") or "", 30)
+            ib = _esc(rota.get("interface_b") or "", 30)
+            meta_r = " ".join(p for p in (oper, f"{gbps} Gbps" if gbps else "") if p)
+            if_r = f" ({ia} ↔ {ib})" if (ia and ib) else ""
+            sublinhas.append(
+                f"   ↳ <b>Rota:</b> <code>{pa} × {pb}</code>"
+                + (f" · {meta_r}" if meta_r else "")
+                + if_r
+            )
+        elif ctx.get("portador"):
+            sublinhas.append(f"   ↳ <b>Portador:</b> <code>{_esc(ctx['portador'], 35)}</code>")
+        elif ctx.get("circuito_capacidade"):
+            circ = ctx["circuito_capacidade"]
+            cid = _esc(circ.get("id") or "", 24)
+            oper_c = _esc(circ.get("operadora") or "", 25)
+            gbps_c = _esc(circ.get("capacidade_gbps") or "", 10)
+            esc_c = _esc(circ.get("escopo") or "", 20)
+            meta_c = " ".join(x for x in (oper_c, f"{gbps_c} Gbps" if gbps_c else "") if x)
+            partes_c = [p for p in (f"<code>{cid}</code>" if cid else "", meta_c, esc_c) if p]
+            if partes_c:
+                sublinhas.append(f"   ↳ <b>Circuito:</b> {' · '.join(partes_c)}")
+
+        alc_txt = _formatar_alcance_texto(getattr(o, "alcance", None))
+        if alc_txt:
+            sublinhas.append(f"   ↳ <b>Alcance:</b> {alc_txt}")
+
+        cont = ctx.get("contingencia_ospf") or {}
+        alts = cont.get("alternativas") or []
+        if o.estado != "RESOLVIDO" and alts:
+            tot_a = int(cont.get("total_alternativas") or len(alts))
+            rest = int(cont.get("restam_se_outra_cair") or 0)
+            exib_a = " / ".join(alts[:3]) + (f" (+{tot_a - 3})" if tot_a > 3 else "")
+            spof_n = cont.get("nos_compartilhados") or []
+            spof_txt = f" · ⚠️ via <code>{_esc(spof_n[0], 30)}</code>" if spof_n else ""
+            sublinhas.append(
+                f"   ↳ <b>Alt. OSPF ({tot_a}):</b> {_esc(exib_a, 140)} · <i>se outra cair: {rest}</i>{spof_txt}"
+            )
+
+        diag = getattr(o, "diagnostico_deterministico", None) or {}
+        if o.estado != "RESOLVIDO" and diag.get("motivo_suspeito"):
+            acao_curta = f" · <i>Ação:</i> {_esc(diag['acao_recomendada'], 130)}" if diag.get("acao_recomendada") else ""
+            sublinhas.append(f"   ↳ <i>Motivo:</i> {_esc(diag['motivo_suspeito'], 120)}{acao_curta}")
+
+        bloco_item = (
             f"{st_ico} {id_pref}<b>{_esc(cat_rot, 24)}</b>{st_badge} · <code>{_esc(o.equipamento, 90)}</code>{ip_txt}{vezes_txt}{peso_txt}\n"
-            f"   {_esc(o.problema, 220)}{meta_str}"
+            f"   {_esc(o.problema, 220)}{meta_str}{link_txt}"
         )
+        if sublinhas:
+            bloco_item += "\n" + "\n".join(sublinhas)
+        itens.append(bloco_item)
     return cab, itens
 
 
@@ -383,13 +607,20 @@ def formatar_mensagem_html(
             linhas.append("")
             linhas.append(ia_txt)
 
+    ja_area = _bloco_ja_ativos_area_html(
+        correlacao, incluir_id=incluir_id, eh_normalizacao=(total_ativos == 0)
+    )
     nota_grupos = (
         "<i>Grupos preservados por proximidade temporal; causa comum não confirmada.</i>"
         if num_grupos > 1
         else ""
     )
-    reserva_rodape = 90 + (len(nota_grupos) + 2 if nota_grupos else 0)
-    orcamento = LIMITE_MENSAGEM_HTML - reserva_rodape
+    reserva_rodape = (
+        90
+        + (len(ja_area) + 2 if ja_area else 0)
+        + (len(nota_grupos) + 2 if nota_grupos else 0)
+    )
+    orcamento = max(900, LIMITE_MENSAGEM_HTML - reserva_rodape)
     tamanho_atual = len("\n".join(linhas))
 
     grupos_prep: list[tuple[str, list[str]]] = []
@@ -434,6 +665,10 @@ def formatar_mensagem_html(
         omitidas = total_ocorrencias - exibidas
         linhas.append("")
         linhas.append(f"<i>… +{omitidas} ocorrência(s) omitida(s) por limite de tamanho.</i>")
+
+    if ja_area:
+        linhas.append("")
+        linhas.append(ja_area)
 
     if nota_grupos:
         linhas.append(nota_grupos)

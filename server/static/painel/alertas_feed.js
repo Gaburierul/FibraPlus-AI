@@ -19,7 +19,7 @@
 
     /**
      * Renderiza o HTML da Bot API do Telegram com sanitização estrita por allowlist:
-     * permite apenas <b>, <i>, <code>, <blockquote> e <blockquote expandable>,
+     * permite apenas <b>, <i>, <code>, <blockquote>, <blockquote expandable> e <a href="https://...">,
      * transforma #ALT_XXXX em chips filtráveis e <code> em chips copiáveis com 1 clique.
      */
     function renderTelegramHtmlSeguro(rawHtml, fallbackTexto) {
@@ -28,7 +28,7 @@
         return `<div class="tg-plain">${esc(fallbackTexto || "").replace(/\n/g, "<br />")}</div>`;
       }
       const tokens = [];
-      const regex = /(<\/?(?:b|i|code|blockquote)\b[^>]*>)/gi;
+      const regex = /(<\/?(?:b|i|code|blockquote|a)\b[^>]*>)/gi;
       let pos = 0;
       let match;
       while ((match = regex.exec(fonte)) !== null) {
@@ -91,6 +91,16 @@
         } else if (tagLow === "</blockquote>" && pilha[pilha.length - 1] === "blockquote") {
           pilha.pop();
           saida.push("</blockquote>");
+        } else if (tagLow.startsWith("<a ")) {
+          const mHref = tok.valor.match(/\bhref\s*=\s*"([^"]+)"/i);
+          const hrefDec = mHref ? mHref[1].replace(/&amp;/g, "&").trim() : "";
+          if (/^https?:\/\/[^\s"'<>]+$/i.test(hrefDec)) {
+            pilha.push("a");
+            saida.push(`<a class="tg-link" href="${esc(hrefDec)}" target="_blank" rel="noopener noreferrer">`);
+          }
+        } else if (tagLow === "</a>" && pilha[pilha.length - 1] === "a") {
+          pilha.pop();
+          saida.push("</a>");
         }
       }
       while (pilha.length) {

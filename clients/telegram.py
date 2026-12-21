@@ -84,6 +84,8 @@ class TelegramClient:
         payload: dict[str, Any] = {
             "chat_id": destino,
             "text": texto,
+            "disable_web_page_preview": True,
+            "link_preview_options": {"is_disabled": True},
         }
         if parse_mode:
             payload["parse_mode"] = parse_mode
@@ -142,7 +144,13 @@ class TelegramClient:
 
 
 def _remover_tags_html(texto: str) -> str:
-    return html.unescape(re.sub(r"<[^>]+>", "", texto or ""))
+    sem_links = re.sub(
+        r'<a\s+href="([^"]+)"[^>]*>([^<]*)</a>',
+        lambda m: f"{m.group(2)} ({m.group(1)})" if m.group(2).strip() else m.group(1),
+        texto or "",
+        flags=re.IGNORECASE,
+    )
+    return html.unescape(re.sub(r"<[^>]+>", "", sem_links))
 
 
 def _aguardar_429(retry_after: Optional[str], tentativa: int) -> None:

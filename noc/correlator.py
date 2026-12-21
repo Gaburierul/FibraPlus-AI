@@ -170,6 +170,11 @@ class Ocorrencia:
     codigo_alerta: str = ""
     reply_to_message_id: Optional[int] = None
     irmaos_abertos: list[str] = field(default_factory=list)
+    event_id: str = ""
+    trigger_id: str = ""
+    contexto_topologico: dict[str, Any] = field(default_factory=dict)
+    alcance: dict[str, Any] = field(default_factory=dict)
+    diagnostico_deterministico: dict[str, str] = field(default_factory=dict)
 
     @property
     def peso(self) -> Optional[tuple[int, str]]:
@@ -203,6 +208,8 @@ class Ocorrencia:
             "ativo_no_zabbix_agora": self.ativo_no_zabbix,
             "origens": self.origens,
             "avisos": self.avisos,
+            **({"contexto_topologico": self.contexto_topologico} if self.contexto_topologico else {}),
+            **({"alcance": self.alcance} if self.alcance else {}),
         }
 
 
@@ -269,6 +276,7 @@ class Correlacao:
     detalhes_ixc: dict[str, Any] = field(default_factory=dict)
     detalhes_smartolt: dict[str, Any] = field(default_factory=dict)
     diagnosticos_ixc: list[Any] = field(default_factory=list, repr=False)
+    ja_ativos_mesma_area: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def ocorrencias(self) -> list[Ocorrencia]:
@@ -338,6 +346,11 @@ def _consolidar(alertas: list[Alerta]) -> list[Ocorrencia]:
 
         datas_validas = [a.inicio for a in grupo if a.inicio]
         fins = [r.fim for r in resolucoes if r.fim]
+        # Preserva event_id/trigger_id mais recente (priorizando problema para link Zabbix)
+        ev_ref = next((a for a in reversed(problemas) if a.event_id), None) or next(
+            (a for a in reversed(grupo) if a.event_id), None
+        )
+        trig_ref = next((a.trigger_id for a in reversed(grupo) if a.trigger_id), "")
         ocorrencias.append(Ocorrencia(
             equipamento=base.equipamento,
             problema=base.problema,
@@ -355,6 +368,8 @@ def _consolidar(alertas: list[Alerta]) -> list[Ocorrencia]:
             avisos=avisos,
             ultimo_evento=max(datas_validas + fins) if (datas_validas or fins) else None,
             origens=sorted({a.origem.strip().upper() for a in grupo if a.origem.strip()}),
+            event_id=ev_ref.event_id if ev_ref else "",
+            trigger_id=trig_ref,
         ))
     return ocorrencias
 

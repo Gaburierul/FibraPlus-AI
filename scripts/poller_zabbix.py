@@ -193,8 +193,10 @@ def evento_para_payload(evento: dict[str, Any], aberto: dict[str, Any] | None = 
             duracao = ""
 
     data_fim = horario_evento if valor == "0" else None
+    trigger_id = str(evento.get("objectid") or (aberto or {}).get("trigger_id") or "").strip()
     return {
         "event_id": event_id,
+        "trigger_id": trigger_id,
         "event_value": valor,
         # event.get devolve transições de estado, não as atualizações/ACKs.
         "event_update_status": "0",

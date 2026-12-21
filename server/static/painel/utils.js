@@ -68,10 +68,23 @@
     });
 
     function inline(s) {
-      let out = esc(s);
-      out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+      const codeSpans = [];
+      const comMarcadores = String(s == null ? "" : s).replace(/`([^`]+)`/g, (_, code) => {
+        const idx = codeSpans.length;
+        codeSpans.push(`<code>${esc(code)}</code>`);
+        return `\u0000ICODE_${idx}\u0000`;
+      });
+      let out = esc(comMarcadores);
+      // Converte <br> / <br/> (comum em células de tabela Markdown) em quebra real sem abrir XSS
+      out = out.replace(/&lt;br\s*\/?&gt;/gi, "<br />");
+      // Links Markdown [texto](https://...) com validação estrita de protocolo
+      out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_, label, href) => {
+        const hrefLimpo = href.replace(/&amp;/g, "&");
+        return `<a class="tg-link" href="${esc(hrefLimpo)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      });
       out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-      out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:]|$)/g, "$1<em>$2</em>");
+      out = out.replace(/(^|[\s(>])\*([^*\n]+)\*(?=[\s).,;:<]|$)/g, "$1<em>$2</em>");
+      out = out.replace(/\u0000ICODE_(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || "");
       return out;
     }
 

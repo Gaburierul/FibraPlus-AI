@@ -257,7 +257,10 @@ somente leitura liberadas neste perfil.
    - **Incidentes ativos / flapping:** use `zabbix_problemas_ativos` e `zabbix_historico_eventos` (separe sempre o que continua ATIVO do que já RESOLVEU).
 5. **Privacidade / LGPD e sigilo interno:** jamais peça CPF/CNPJ/telefone/endereço ou dados financeiros; não especule
    sobre arquitetura interna de núcleo/backbone ou configurações restritas ao administrador.
-6. **Formato da resposta:** português claro e objetivo em Markdown (**Resumo executivo**, **Evidências encontradas** em tabela compacta e **Diagnóstico / Próximos passos**).
+6. **Formato da resposta:** português claro e objetivo em Markdown:
+   - **Resumo executivo** (2–4 linhas).
+   - **Evidências encontradas** em tabela Markdown **compacta e limpa** (use tabelas apenas para dados curtos como equipamento, interface/PON, ocorrências, janela e status; **nunca** coloque listas numeradas, parágrafos longos ou tags HTML como `<br>` dentro de células).
+   - **Diagnóstico e próximos passos** em **lista com marcadores fora da tabela**, referenciando somente dados reais das ferramentas disponíveis (Zabbix, SmartOLT, IXC e Ravicor — sem citar ferramentas inexistentes como Grafana nem conselhos genéricos).
 """.strip()
 
     from noc.topologia import resumo_regras_prompt
@@ -305,9 +308,8 @@ Ravicor, o SmartOLT e a base topológica VIAMS/FibraPlus usando EXCLUSIVAMENTE a
 6. **Formato da resposta:** escreva em português claro, sem abreviações obscuras, com
    concordância correta e estrutura objetiva em Markdown:
    - **Resumo executivo** (2–4 linhas direto ao ponto).
-   - **Evidências encontradas** (use tabelas Markdown compactas para PONs, interfaces, séries ou
-     múltiplos alertas).
-   - **Diagnóstico / Próximas verificações sugeridas** (separando fatos confirmados de hipóteses).
+   - **Evidências encontradas** em tabela Markdown **compacta e limpa** (apenas dados curtos por coluna: equipamento, interface/PON, ocorrências, status, janela e métrica atual). **Nunca** insira listas numeradas, múltiplos parágrafos ou tags HTML (`<br>`, `<b>`, `<ul>`) dentro de células de tabela — mantenha cada célula em uma frase curta.
+   - **Diagnóstico e próximas verificações sugeridas** em **lista numerada ou com marcadores fora da tabela**, separando fatos confirmados de hipóteses. Só referencie ferramentas reais da operação (**Zabbix, SmartOLT, IXC Provedor, Ravicor/Flow e Base Topológica VIAMS**); nunca cite ferramentas fora do ambiente (como Grafana) nem conselhos genéricos de manual (ex.: "criar alarme de CPU > 80%") no lugar de ações práticas sobre o incidente atual.
 """.strip()
 
 

@@ -50,7 +50,11 @@ from noc.alert_store import AlertStore  # noqa: E402
 from noc.analyzer import ResultadoAnalise, analisar, mensagem_fallback  # noqa: E402  (precisa do .env carregado)
 from noc.correlator import ORDEM_CLASSIFICACAO, correlacionar  # noqa: E402
 from noc.debounce import AgrupadorAlertas  # noqa: E402
-from noc.enrich import enriquecer_lote_com_ixc, enriquecer_lote_com_smartolt  # noqa: E402
+from noc.enrich import (  # noqa: E402
+    enriquecer_lote_com_ixc,
+    enriquecer_lote_com_smartolt,
+    enriquecer_lote_com_topologia_e_alcance,
+)
 from noc.filtros_alertas import GerenciadorFiltrosAlertas, avaliar_alerta  # noqa: E402
 from noc.parser import Alerta  # noqa: E402
 from noc.ravi_event import (chave_evento_ravi, payload_para_alerta_ravi,  # noqa: E402
@@ -141,6 +145,7 @@ IXC_ENRIQUECER_WEBHOOK = _bool_env("IXC_ENRIQUECER_WEBHOOK", True)
 IXC_WEBHOOK_LIMITE = _int_env("IXC_WEBHOOK_LIMITE", 5, 1, 20)
 SMARTOLT_ENRIQUECER_WEBHOOK = _bool_env("SMARTOLT_ENRIQUECER_WEBHOOK", True)
 SMARTOLT_WEBHOOK_LIMITE = _int_env("SMARTOLT_WEBHOOK_LIMITE", 3, 1, 10)
+ALCANCE_ZABBIX_WEBHOOK = _bool_env("NOC_ENRIQUECER_ALCANCE_ZABBIX", True)
 _sev = os.getenv("NOC_SEVERIDADE_MINIMA", "").strip()
 if _sev and (not _sev.isdigit() or not 0 <= int(_sev) <= 5):
     raise RuntimeError("NOC_SEVERIDADE_MINIMA deve ser um inteiro de 0 a 5.")
@@ -233,6 +238,17 @@ def _processar_lote_sincrono(alertas: list[Alerta]) -> None:
                 registro["codigos_alerta"] = vinculo["codigos"]
         except Exception as exc:  # noqa: BLE001
             log.warning("Persistência de IDs #ALT ignorada por erro (%s)", type(exc).__name__)
+
+        try:
+            logs_topo = enriquecer_lote_com_topologia_e_alcance(
+                correlacao,
+                alert_store=alert_store,
+                consultar_alcance=ALCANCE_ZABBIX_WEBHOOK,
+            )
+            for msg_topo in logs_topo:
+                log.info("Enriquecimento Topologia/Alcance: %s", msg_topo)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Enriquecimento Topologia/Alcance ignorado por erro (%s)", type(exc).__name__)
 
     if correlacao is not None and IXC_ENRIQUECER_WEBHOOK and correlacao.alertas_clientes:
         try:
@@ -511,8 +527,27 @@ def _token_valido_para_origem(token: str, permitidos: tuple[str, ...]) -> bool:
 
 @app.post("/ravi/webhook", status_code=202)
 async def receber_ravi(request: Request, token: str = "", x_webhook_token: str = Header(default="")) -> JSONResponse:
-    provided_token = token or x_webhook_token
+    bruto_token = token or x_webhook_token
+    provided_token = bruto_token.strip()
     if not _token_valido_para_origem(provided_token, RAVI_WEBHOOK_TOKENS):
+        esperado_len = len(RAVI_WEBHOOK_TOKENS[0]) if RAVI_WEBHOOK_TOKENS else 0
+        via = "query" if token else ("header" if x_webhook_token else "ausente")
+        ravicor_api = os.getenv("RAVICOR_TOKEN", "").strip()
+        parece_api_ravi = bool(
+            provided_token
+            and ravicor_api
+            and hmac.compare_digest(provided_token.encode("utf-8"), ravicor_api.encode("utf-8"))
+        )
+        parece_zabbix = _token_valido_para_origem(provided_token, ZABBIX_WEBHOOK_TOKENS)
+        log.warning(
+            "401 em /ravi/webhook | via=%s | len_recebido=%d | len_esperado=%d | "
+            "parece_RAVICOR_TOKEN=%s | parece_ZABBIX_WEBHOOK_TOKEN=%s",
+            via,
+            len(provided_token),
+            esperado_len,
+            parece_api_ravi,
+            parece_zabbix,
+        )
         raise HTTPException(status_code=401, detail="token inválido")
     payload = await _ler_payload_json(request)
 

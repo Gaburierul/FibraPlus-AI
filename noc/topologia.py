@@ -670,3 +670,369 @@ def contexto_topologico_para_correlacao(correlacao: Any, *, base: BaseTopologica
         "regras_aplicaveis": regras_resumo[:6],
         "alertas_topologia": list(dict.fromkeys(alertas_topologia))[:5],
     }
+
+
+def _curto_host(nome: str) -> str:
+    """Abrevia o nome longo apenas para exibição compacta em rotas (mantém identificação única)."""
+    n = (nome or "").strip()
+    n = re.sub(r"-VIAMS-", "-", n, flags=re.IGNORECASE)
+    n = re.sub(r"-HUAWEI-", "-", n, flags=re.IGNORECASE)
+    n = re.sub(r"-DATACOM-", "-", n, flags=re.IGNORECASE)
+    n = re.sub(r"^CPE-", "", n, flags=re.IGNORECASE)
+    return n
+
+
+def _extrair_operadora_e_capacidade(
+    base: BaseTopologica,
+    descricao: str,
+    interface: str,
+) -> tuple[str, str]:
+    """Identifica operadora e capacidade nominal (Gbps) a partir da descrição OSPF + tabela de capacidades."""
+    txt = normalizar(f"{descricao} {interface}")
+    pistas: list[tuple[tuple[str, ...], str, str]] = [
+        (("br-digital", "br digital", "brdigital"), "BR Digital", "br digital"),
+        (("digitalnet", "sp4-digital", "digital"), "DigitalNet", "digital"),
+        (("maza",), "Maza", "maza"),
+        (("vivo",), "Vivo", "vivo"),
+        (("algar",), "Algar", "algar"),
+        (("alt",), "Alt", "alt"),
+        (("sonda",), "Sonda", "sonda"),
+        (("freeway",), "Freeway", "freeway"),
+        (("ix-sp", "ix.br", "ptt"), "IX-SP", "ix-sp"),
+    ]
+    oper_rot = ""
+    chave_cap = ""
+    for tokens, rot, ch in pistas:
+        if any(t in txt for t in tokens):
+            oper_rot = rot
+            chave_cap = ch
+            break
+
+    gbps = ""
+    if chave_cap:
+        for c in base.capacidades:
+            if chave_cap in normalizar(c.get("operadora", "")):
+                gbps = str(c.get("gbps") or "").strip()
+                break
+    return oper_rot, gbps
+
+
+def _encontrar_interface_reversa(
+    base: BaseTopologica,
+    origem: str,
+    vizinho: str,
+    iface_origem: str,
+    desc_origem: str,
+) -> str:
+    """Localiza a interface correspondente na ponta remota (vizinho -> origem) na tabela OSPF."""
+    cand = [
+        lk for lk in base.ospf_links
+        if lk["origem"].lower() == vizinho.lower() and lk["vizinho"].lower() == origem.lower()
+    ]
+    if not cand:
+        return ""
+    if len(cand) == 1:
+        return cand[0]["interface"]
+
+    # 1) Mesma VLAN (ex.: Vlanif672 <-> Vlanif672, Vlanif812 <-> Vlanif812)
+    m_v = _VLAN_RE.search(iface_origem)
+    if m_v:
+        v = m_v.group(1)
+        for lk in cand:
+            if f"vlanif{v}" == lk["interface"].lower() or lk["interface"].lower().endswith(f".{v}"):
+                return lk["interface"]
+
+    # 2) Mesma operadora na descrição (ex.: BR-DIGITAL <-> BR-DIGITAL)
+    oper_orig, _ = _extrair_operadora_e_capacidade(base, desc_origem, iface_origem)
+    if oper_orig:
+        for lk in cand:
+            oper_rev, _ = _extrair_operadora_e_capacidade(base, lk.get("descricao", ""), lk.get("interface", ""))
+            if oper_rev == oper_orig:
+                return lk["interface"]
+
+    # 3) Mesmo custo OSPF ou mesmo tipo de portador (Eth-Trunk <-> Eth-Trunk)
+    eh_trunk = iface_origem.lower().startswith("eth-trunk")
+    for lk in cand:
+        if eh_trunk and lk["interface"].lower().startswith("eth-trunk"):
+            return lk["interface"]
+    return cand[0]["interface"]
+
+
+def _buscar_alternativas_ospf(
+    base: BaseTopologica,
+    ponta_a: str,
+    ponta_b: str,
+    *,
+    excluir_iface_a: str = "",
+    excluir_iface_b: str = "",
+    max_saltos: int = 4,
+    max_caminhos: int = 4,
+) -> dict[str, Any]:
+    """Calcula caminhos alternativos OSPF entre ponta_a e ponta_b excluindo o enlace afetado (N-1 + SPOF)."""
+    a_low = ponta_a.lower()
+    b_low = ponta_b.lower()
+    if not a_low or not b_low or a_low == b_low:
+        return {}
+
+    ex_a = (excluir_iface_a or "").strip().lower()
+    ex_b = (excluir_iface_b or "").strip().lower()
+
+    # Constrói adjacência de saída (evitando arestas excluídas e consolidando arestas paralelas)
+    adj: dict[str, list[dict[str, Any]]] = {}
+    arestas_vistas: set[tuple[str, str, str]] = set()
+
+    def _add_aresta(u: str, v: str, iface: str, desc: str, custo_str: str) -> None:
+        ul, vl, il = u.lower(), v.lower(), iface.lower()
+        if ul == vl:
+            return
+        # Remove o enlace afetado nos dois sentidos
+        if ul == a_low and vl == b_low and ex_a and il == ex_a:
+            return
+        if ul == b_low and vl == a_low and ex_b and il == ex_b:
+            return
+        if ul == a_low and vl == b_low and not ex_a and ex_b and il == ex_b:
+            return
+        chave = (ul, vl, il)
+        if chave in arestas_vistas:
+            return
+        arestas_vistas.add(chave)
+        try:
+            custo = int(re.sub(r"[^\d]", "", custo_str or "") or "10")
+        except ValueError:
+            custo = 10
+        oper, _ = _extrair_operadora_e_capacidade(base, desc, iface)
+        adj.setdefault(ul, []).append({
+            "origem": u,
+            "destino": v,
+            "destino_low": vl,
+            "interface": iface,
+            "operadora": oper,
+            "descricao": desc,
+            "custo": custo,
+        })
+
+    for lk in base.ospf_links:
+        _add_aresta(lk["origem"], lk["vizinho"], lk["interface"], lk.get("descricao", ""), lk.get("custo", ""))
+        # Se o vizinho não listou a volta explicitamente na tabela, adiciona aresta reversa lógica
+        rev_existe = any(
+            r["origem"].lower() == lk["vizinho"].lower() and r["vizinho"].lower() == lk["origem"].lower()
+            for r in base.ospf_links
+        )
+        if not rev_existe:
+            _add_aresta(lk["vizinho"], lk["origem"], lk["interface"], lk.get("descricao", ""), lk.get("custo", ""))
+
+    # Busca caminhos simples (até max_saltos) priorizando saltos menores e menor custo
+    caminhos_brutos: list[tuple[int, int, list[str], list[dict[str, Any]]]] = []
+
+    def _dfs(atual_low: str, visitados: list[str], arestas: list[dict[str, Any]], custo_acum: int) -> None:
+        if len(arestas) > max_saltos:
+            return
+        if atual_low == b_low and arestas:
+            caminhos_brutos.append((len(arestas), custo_acum, list(visitados), list(arestas)))
+            return
+        if len(arestas) == max_saltos:
+            return
+        for ar in adj.get(atual_low, []):
+            prox = ar["destino_low"]
+            if prox in visitados:
+                continue
+            visitados.append(prox)
+            arestas.append(ar)
+            _dfs(prox, visitados, arestas, custo_acum + ar["custo"])
+            arestas.pop()
+            visitados.pop()
+
+    _dfs(a_low, [a_low], [], 0)
+    caminhos_brutos.sort(key=lambda item: (item[0], item[1]))
+
+    alternativas: list[str] = []
+    intermediarios_por_caminho: list[set[str]] = []
+    assinaturas_vistas: set[tuple[str, ...]] = set()
+
+    for saltos, _, _, arestas in caminhos_brutos:
+        if saltos == 1:
+            ar0 = arestas[0]
+            sig = ("direto", ar0["interface"].lower())
+            if sig in assinaturas_vistas:
+                continue
+            assinaturas_vistas.add(sig)
+            rot = f"{ar0['operadora']} {ar0['interface']}" if ar0["operadora"] else ar0["interface"]
+            alternativas.append(rot)
+            intermediarios_por_caminho.append(set())
+        else:
+            inter = [ar["destino"] for ar in arestas[:-1]]
+            sig = tuple(n.lower() for n in inter)
+            if sig in assinaturas_vistas:
+                continue
+            assinaturas_vistas.add(sig)
+            oper_tag = next((ar["operadora"] for ar in arestas if ar["operadora"]), "")
+            rota_txt = "via " + " → ".join(_curto_host(n) for n in inter)
+            if oper_tag:
+                rota_txt += f" ({oper_tag})"
+            alternativas.append(rota_txt)
+            intermediarios_por_caminho.append({_curto_host(n) for n in inter})
+        if len(alternativas) >= max_caminhos:
+            break
+
+    # Detecta SPOF / nó de trânsito compartilhado entre caminhos indiretos (ou entre todos)
+    cont_nos: dict[str, int] = {}
+    for conj in intermediarios_por_caminho:
+        for no in conj:
+            cont_nos[no] = cont_nos.get(no, 0) + 1
+    nos_compartilhados = [no for no, qtd in sorted(cont_nos.items(), key=lambda kv: (-kv[1], kv[0])) if qtd >= 2]
+
+    return {
+        "alternativas": alternativas,
+        "total_alternativas": len(alternativas),
+        "restam_se_outra_cair": max(0, len(alternativas) - 1),
+        "nos_compartilhados": nos_compartilhados[:2],
+    }
+
+
+def analisar_ocorrencia_topologia(
+    equipamento: str,
+    problema: str,
+    *,
+    ip: str | None = None,
+    tags: dict[str, str] | None = None,
+    categoria: str = "",
+    base: BaseTopologica | None = None,
+) -> dict[str, Any]:
+    """Análise topológica determinística (0 tokens) de 1 ocorrência para enriquecer o alerta Telegram.
+
+    Retorna dicionário compacto com:
+    - ``rota_afetada`` (ponta_a, ponta_b, interface_a, interface_b, operadora, capacidade_gbps, custo_ospf)
+    - ``alternativas_ospf`` / ``restam_se_outra_cair`` / ``nos_compartilhados`` (análise N-1 e SPOF)
+    - ``membro_trunk`` (quando o problema/descrição ou link sem LLDP associa portador)
+    - ``grupo_bgp`` (quando sessão BGP casa com capacidade/operadora)
+    - ``pppoe_dependentes`` (quando interface/PE impacta OLTs PPPoE)
+    """
+    b = base or carregar_topologia()
+    if not b.disponivel:
+        return {}
+
+    eq, nota_alias = resolver_equipamento(b, equipamento)
+    if eq is None and ip:
+        eq, nota_alias = resolver_equipamento(b, ip)
+    if eq is None:
+        return {}
+
+    nome = eq["nome"]
+    eq_ip = eq["ip"]
+    texto_prob = f"{problema or ''} " + " ".join(str(v) for v in (tags or {}).values())
+    ifaces_menc = [m.group(1) for m in _IFACE_RE.finditer(texto_prob)]
+    ifaces_low = {i.lower() for i in ifaces_menc}
+    vlans_menc = {m.group(1) for m in _VLAN_RE.finditer(texto_prob)}
+    ips_menc = {m.group(0).lower() for m in _IP_PEER_RE.finditer(texto_prob)}
+
+    resultado: dict[str, Any] = {
+        "equipamento_canonico": nome,
+        "papel": eq["papel"],
+    }
+    if nota_alias:
+        resultado["nota_alias"] = nota_alias
+
+    # 1. Enlace OSPF específico citado na interface/VLAN do alerta
+    lk_hit: dict[str, str] | None = None
+    for lk in b.ospf_links:
+        if lk["origem"].lower() != nome.lower():
+            continue
+        if_low = lk["interface"].lower()
+        bate_if = any(if_low == m or m.startswith(if_low + ".") or if_low in m for m in ifaces_low)
+        bate_vlan = any(f"vlanif{v}" == if_low or if_low.endswith(f".{v}") for v in vlans_menc)
+        if bate_if or bate_vlan:
+            lk_hit = lk
+            break
+
+    if lk_hit is not None:
+        viz = lk_hit["vizinho"]
+        iface_a = lk_hit["interface"]
+        iface_b = _encontrar_interface_reversa(b, nome, viz, iface_a, lk_hit.get("descricao", ""))
+        oper, gbps = _extrair_operadora_e_capacidade(b, lk_hit.get("descricao", ""), iface_a)
+        resultado["rota_afetada"] = {
+            "ponta_a": nome,
+            "ponta_b": viz,
+            "ponta_a_curto": _curto_host(nome),
+            "ponta_b_curto": _curto_host(viz),
+            "interface_a": iface_a,
+            "interface_b": iface_b,
+            "operadora": oper,
+            "capacidade_gbps": gbps,
+            "custo_ospf": lk_hit.get("custo", ""),
+            "descricao": lk_hit.get("descricao", ""),
+        }
+        alt = _buscar_alternativas_ospf(
+            b,
+            nome,
+            viz,
+            excluir_iface_a=iface_a,
+            excluir_iface_b=iface_b,
+        )
+        if alt:
+            resultado["contingencia_ospf"] = alt
+
+    # 2. Portador / Eth-Trunk em links_sem_lldp (ex.: Vlanif/subinterface sobre Eth-Trunk)
+    iface_rota_low = ((resultado.get("rota_afetada") or {}).get("interface_a") or "").strip().lower()
+    for lsl in b.links_sem_lldp:
+        pa_low = lsl["ponta_a"].lower()
+        port_a = (lsl.get("portador_a") or "").strip()
+        if nome.lower() in pa_low and port_a:
+            if any(i in pa_low for i in ifaces_low) or any(f"vlan {v}" in pa_low for v in vlans_menc):
+                if port_a.lower() not in ifaces_low and port_a.lower() != iface_rota_low:
+                    resultado["portador"] = port_a
+                break
+
+    # 3. Contexto BGP (operadora + capacidade compartilhada + Idle(Admin))
+    if (categoria or "").upper() == "BGP" or ips_menc:
+        for peer in b.bgp_peers:
+            if eq["papel"] == "EDGE" and peer["edge"].lower() != nome.lower():
+                continue
+            bate_peer = peer["peer"].lower() in ips_menc
+            bate_subif = peer["interface"] and any(peer["interface"].endswith(f".{v}") for v in vlans_menc)
+            if bate_peer or ((categoria or "").upper() == "BGP" and bate_subif):
+                cap = next((c for c in b.capacidades if c["id"] == peer.get("grupo")), None)
+                resultado["grupo_bgp"] = {
+                    "peer": peer["peer"],
+                    "asn": peer["asn"],
+                    "descricao": peer["descricao"],
+                    "grupo": peer.get("grupo", ""),
+                    "operadora": (cap or {}).get("operadora", ""),
+                    "capacidade_gbps": (cap or {}).get("gbps", ""),
+                    "idle_admin": peer.get("estado") == "Idle(Admin)",
+                }
+                break
+
+    # 3b. Circuito / grupo de capacidade compartilhada casado por VLAN (ex.: Vlanif4035 -> C06-SP2 IX-SP 100G)
+    if vlans_menc and "rota_afetada" not in resultado and "grupo_bgp" not in resultado:
+        for cap in b.capacidades:
+            entrega = str(cap.get("entrega") or "")
+            if any(re.search(rf"\b{re.escape(v)}\b", entrega) for v in vlans_menc):
+                resultado["circuito_capacidade"] = {
+                    "id": cap.get("id", ""),
+                    "categoria": cap.get("categoria", ""),
+                    "operadora": cap.get("operadora", ""),
+                    "escopo": cap.get("escopo", ""),
+                    "capacidade_gbps": cap.get("gbps", ""),
+                    "entrega": entrega,
+                }
+                break
+
+    # 4. Dependências PPPoE/OLT neste PE (se interface/VLAN bater)
+    olts_dep: list[str] = []
+    for pp in b.pppoe_olts:
+        if pp["pe_ip"] != eq_ip:
+            continue
+        bate_v = (
+            pp["vlan_transporte"] in vlans_menc
+            or pp["svlan"] in vlans_menc
+            or (pp["porta"] and any(p.strip().lstrip("? ").lower() in texto_prob.lower() for p in pp["porta"].split(",")))
+        )
+        if bate_v and pp["referencia"] not in olts_dep:
+            olts_dep.append(pp["referencia"])
+    if olts_dep:
+        resultado["olts_pppoe_dependentes"] = olts_dep[:4]
+
+    # Se não encontrou nenhum vínculo específico além do equipamento, evita ruído
+    if len(resultado) <= 2 and "nota_alias" not in resultado:
+        return {}
+    return resultado

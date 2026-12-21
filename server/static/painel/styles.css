@@ -1665,10 +1665,12 @@ table.noc-table {
 
 table.noc-table th,
 table.noc-table td {
-  padding: 7px 10px;
+  padding: 8px 11px;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 table.noc-table th {
@@ -2237,6 +2239,16 @@ table.noc-table td.mono {
 }
 
 .tg-hashtag:hover {
+  text-decoration: underline;
+}
+
+.tg-link {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.tg-link:hover {
   text-decoration: underline;
 }
 

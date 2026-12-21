@@ -1302,3 +1302,306 @@ def enriquecer_lote_com_smartolt(
     finally:
         if criado_aqui:
             smartolt_client.close()
+
+
+# ---------------------------------------------------------------------------
+# Enriquecimento determinístico de Topologia VIAMS, Alcance Zabbix e
+# diagnóstico operacional (motivo provável + ação sugerida)
+# ---------------------------------------------------------------------------
+
+
+def diagnosticar_ocorrencia_deterministico(o: Ocorrencia) -> dict[str, str]:
+    """Deriva motivo provável e ação recomendada estritamente da assinatura verificada do alerta.
+
+    Determinístico (0 tokens, sem alucinação). Aplicado apenas a ocorrências ativas/oscilantes.
+    """
+    if o.estado == "RESOLVIDO":
+        return {}
+    prob_low = normalizar(o.problema or "")
+    cat = (o.categoria or "").upper()
+    ctx_topo = getattr(o, "contexto_topologico", None) or {}
+
+    if any(k in prob_low for k in ("inbound error", "input error", "crc", "erro de entrada", "erros de entrada")):
+        return {
+            "motivo_suspeito": "degradação física, sujeira de conector ou sinal óptico no limite",
+            "acao_recomendada": "Conferir contadores de CRC, potência RX/TX e erros físicos nas duas pontas.",
+        }
+    if any(k in prob_low for k in ("outbound discard", "output discard", "descarte de saida", "descartes de saida")):
+        return {
+            "motivo_suspeito": "pressão nas filas de saída, microburst ou limitação por QoS",
+            "acao_recomendada": "Comparar filas de saída, pico de tráfego e descartes por membro do enlace.",
+        }
+    if any(k in prob_low for k in ("inbound discard", "input discard")):
+        return {
+            "motivo_suspeito": "sobrecarga de recepção ou buffer de entrada na interface",
+            "acao_recomendada": "Verificar taxa de entrada, fila de recepção e capacidade efetiva da porta.",
+        }
+    if any(k in prob_low for k in ("bandwidth", "banda", "trafego", "saturac", "utilizacao")):
+        if "90%" in prob_low or ">= 90" in prob_low or "satura" in prob_low:
+            return {
+                "motivo_suspeito": "demanda acima do limiar crítico (ou desvio de tráfego por rota vizinha)",
+                "acao_recomendada": "Conferir tráfego sustentado, limite configurado e desvios OSPF/BGP ativos.",
+            }
+        return {
+            "motivo_suspeito": "demanda elevada acima do limiar configurado",
+            "acao_recomendada": "Acompanhar tendência de tráfego e margem de capacidade do enlace.",
+        }
+    if cat == "OSPF":
+        return {
+            "motivo_suspeito": "instabilidade do enlace ou da troca de pacotes de controle OSPF",
+            "acao_recomendada": "Verificar último motivo da queda de adjacência, interface física e convergência.",
+        }
+    if cat == "BGP":
+        grp_bgp = ctx_topo.get("grupo_bgp") or {}
+        if grp_bgp.get("idle_admin"):
+            return {
+                "motivo_suspeito": "sessão registrada como Idle(Admin) na base topológica",
+                "acao_recomendada": "Confirmar se o peer permanece em shutdown administrativo planejado.",
+            }
+        if "prefix" in prob_low:
+            return {
+                "motivo_suspeito": "variação ou perda de anúncios recebidos do peer BGP",
+                "acao_recomendada": "Validar estado da sessão, filtros/políticas e prefixos anunciados pelo peer.",
+            }
+        return {
+            "motivo_suspeito": "instabilidade da sessão BGP ou do transporte até o peer",
+            "acao_recomendada": "Conferir estado do peer, último notification/reset e alcance até o vizinho.",
+        }
+    if cat == "OPTICO":
+        return {
+            "motivo_suspeito": "atenuação óptica ou degradação de transceptor/fibra",
+            "acao_recomendada": "Verificar potência RX/TX nas duas pontas, conectores, patch cord e módulo óptico.",
+        }
+    if cat == "LINK":
+        return {
+            "motivo_suspeito": "queda física ou lógica do enlace",
+            "acao_recomendada": "Validar status operacional da porta, sinal óptico e transceptor nas duas pontas.",
+        }
+    if cat == "DISPONIBILIDADE":
+        return {
+            "motivo_suspeito": "perda de alcance ICMP/gerência ou indisponibilidade do equipamento",
+            "acao_recomendada": "Confirmar se o ativo caiu ou se houve perda de rota até o IP de gerência.",
+        }
+    if cat == "COLETA/SNMP":
+        return {
+            "motivo_suspeito": "falha de coleta/monitoramento (não confirma indisponibilidade de tráfego)",
+            "acao_recomendada": "Validar resposta SNMP/ICMP e conectividade do proxy de monitoramento.",
+        }
+    if cat == "HARDWARE":
+        return {
+            "motivo_suspeito": "sobrecarga de recurso ou alerta térmico/elétrico do equipamento",
+            "acao_recomendada": "Verificar CPU, memória, temperatura, ventoinhas e fontes de energia.",
+        }
+    return {}
+
+
+def _consultar_alcance_hosts_zabbix(
+    nomes_hosts: list[str],
+    zabbix_client: Any | None = None,
+    *,
+    timeout_s: float = 3.0,
+) -> dict[str, dict[str, Any]]:
+    """Consulta rapidamente (somente leitura) o último icmpping no Zabbix para até 6 hosts de rota."""
+    import os
+    from datetime import datetime as _dt
+
+    alvos = list(dict.fromkeys(n.strip() for n in nomes_hosts if n and n.strip()))[:6]
+    if not alvos:
+        return {}
+
+    criado_aqui = zabbix_client is None
+    if criado_aqui:
+        if not (os.getenv("ZABBIX_URL", "").strip() and os.getenv("ZABBIX_TOKEN", "").strip()):
+            return {}
+        try:
+            from clients.zabbix import ZabbixClient
+
+            zabbix_client = ZabbixClient()
+            zabbix_client.timeout = min(float(getattr(zabbix_client, "timeout", timeout_s)), timeout_s)
+        except Exception:  # noqa: BLE001
+            return {}
+
+    try:
+        hosts = zabbix_client._call("host.get", {
+            "output": ["hostid", "host", "name"],
+            "filter": {"host": alvos},
+        }) or []
+        encontrados_low = {str(h.get("host") or "").lower() for h in hosts}
+        faltantes = [n for n in alvos if n.lower() not in encontrados_low]
+        if faltantes:
+            extras = zabbix_client._call("host.get", {
+                "output": ["hostid", "host", "name"],
+                "filter": {"name": faltantes},
+            }) or []
+            hosts.extend(extras)
+        if not hosts:
+            return {}
+
+        id_para_nomes: dict[str, list[str]] = {}
+        for h in hosts:
+            hid = str(h.get("hostid") or "")
+            if not hid:
+                continue
+            nomes_h = [str(h.get("host") or "").strip(), str(h.get("name") or "").strip()]
+            id_para_nomes[hid] = [n for n in nomes_h if n]
+
+        itens = zabbix_client._call("item.get", {
+            "output": ["hostid", "key_", "lastvalue", "lastclock"],
+            "hostids": list(id_para_nomes),
+            "search": {"key_": "icmpping"},
+            "filter": {"status": "0"},
+        }) or []
+
+        # Mantém apenas itens de alcance real (icmpping ou icmpping[...]), ignorando loss/sec
+        melhor_por_hid: dict[str, dict[str, Any]] = {}
+        for it in itens:
+            k = str(it.get("key_") or "").strip().lower()
+            if not (k == "icmpping" or k.startswith("icmpping[")):
+                continue
+            hid = str(it.get("hostid") or "")
+            try:
+                clock = int(it.get("lastclock") or 0)
+            except (TypeError, ValueError):
+                clock = 0
+            if clock <= 0:
+                continue
+            prev = melhor_por_hid.get(hid)
+            if prev is None or (k == "icmpping" and prev["key"] != "icmpping") or clock > prev["clock"]:
+                val_raw = str(it.get("lastvalue") or "").strip()
+                melhor_por_hid[hid] = {
+                    "key": k,
+                    "online": val_raw in {"1", "1.0", "1.0000"},
+                    "clock": clock,
+                    "horario": _dt.fromtimestamp(clock).strftime("%H:%M:%S"),
+                }
+
+        saida: dict[str, dict[str, Any]] = {}
+        for hid, info in melhor_por_hid.items():
+            registro = {
+                "online": info["online"],
+                "clock": info["clock"],
+                "horario": info["horario"],
+            }
+            for nome_h in id_para_nomes.get(hid, []):
+                saida[nome_h.lower()] = registro
+        return saida
+    except Exception:  # noqa: BLE001
+        return {}
+    finally:
+        if criado_aqui and zabbix_client is not None:
+            try:
+                zabbix_client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def enriquecer_lote_com_topologia_e_alcance(
+    correlacao: Correlacao,
+    *,
+    alert_store: Any | None = None,
+    zabbix_client: Any | None = None,
+    consultar_alcance: bool = True,
+    base_topologia: Any | None = None,
+) -> list[str]:
+    """Enriquece cada ocorrência do lote com topologia VIAMS (rota, N-1, SPOF), diagnóstico
+    determinístico, outros alertas já ativos na mesma área e alcance ICMP das pontas (Zabbix).
+
+    Totalmente tolerante a falhas e estritamente somente leitura.
+    """
+    logs: list[str] = []
+    if not correlacao.incidentes:
+        return logs
+
+    from noc.topologia import _curto_host, analisar_ocorrencia_topologia
+
+    com_rota = 0
+    pontas_consulta: list[str] = []
+    for o in correlacao.ocorrencias:
+        try:
+            ctx = analisar_ocorrencia_topologia(
+                o.equipamento,
+                o.problema,
+                ip=o.ip,
+                tags=o.tags,
+                categoria=o.categoria,
+                base=base_topologia,
+            )
+        except Exception:  # noqa: BLE001
+            ctx = {}
+        if ctx:
+            o.contexto_topologico = ctx
+            rota = ctx.get("rota_afetada") or {}
+            if rota:
+                com_rota += 1
+                for p_key in ("ponta_a", "ponta_b"):
+                    p_nome = str(rota.get(p_key) or "").strip()
+                    if p_nome and p_nome not in pontas_consulta:
+                        pontas_consulta.append(p_nome)
+
+        diag_det = diagnosticar_ocorrencia_deterministico(o)
+        if diag_det:
+            o.diagnostico_deterministico = diag_det
+
+    if com_rota:
+        logs.append(f"Topologia VIAMS: {com_rota} ocorrência(s) mapeada(s) em rotas de backbone/OSPF.")
+
+    # Consulta outros alertas já abertos na mesma área (mesmos equipamentos ou sites)
+    if alert_store is not None and hasattr(alert_store, "buscar_ativos_mesma_area"):
+        try:
+            eqs_lote: list[str] = []
+            sites_lote: list[str] = []
+            cods_lote: list[str] = []
+            for o in correlacao.ocorrencias:
+                if o.equipamento:
+                    eqs_lote.append(o.equipamento)
+                rota = (o.contexto_topologico or {}).get("rota_afetada") or {}
+                for pk in ("ponta_a", "ponta_b"):
+                    if rota.get(pk):
+                        eqs_lote.append(str(rota[pk]))
+                if o.site and o.site not in {"?", "DESCONHECIDO"}:
+                    sites_lote.append(o.site)
+                if o.codigo_alerta:
+                    cods_lote.append(o.codigo_alerta)
+            relacionados = alert_store.buscar_ativos_mesma_area(
+                equipamentos=eqs_lote,
+                sites=sites_lote,
+                excluir_codigos=cods_lote,
+                limite=5,
+            )
+            if relacionados:
+                correlacao.ja_ativos_mesma_area = relacionados
+                logs.append(f"AlertStore: {len(relacionados)} alerta(s) já ativo(s) antes na mesma área.")
+        except Exception as exc:  # noqa: BLE001
+            logs.append(f"Busca de ativos na mesma área ignorada ({type(exc).__name__}).")
+
+    # Alcance ICMP rápido nas pontas de rotas de backbone afetadas (com marcação honesta "antes do alerta")
+    if consultar_alcance and pontas_consulta:
+        alcance_mapa = _consultar_alcance_hosts_zabbix(pontas_consulta, zabbix_client=zabbix_client)
+        if alcance_mapa:
+            verificados = 0
+            for o in correlacao.ocorrencias:
+                rota = (o.contexto_topologico or {}).get("rota_afetada") or {}
+                if not rota:
+                    continue
+                ref_dt = o.ultima_resolucao if (o.estado == "RESOLVIDO" and o.ultima_resolucao) else o.inicio
+                ref_ts = ref_dt.timestamp() if ref_dt is not None else None
+                bloco_alc: list[dict[str, Any]] = []
+                for p_key in ("ponta_a", "ponta_b"):
+                    p_nome = str(rota.get(p_key) or "").strip()
+                    info = alcance_mapa.get(p_nome.lower())
+                    if not info:
+                        continue
+                    antes = bool(ref_ts is not None and info["clock"] < ref_ts)
+                    bloco_alc.append({
+                        "host": p_nome,
+                        "host_curto": _curto_host(p_nome),
+                        "online": info["online"],
+                        "horario": info["horario"],
+                        "antes_do_alerta": antes,
+                    })
+                if bloco_alc:
+                    o.alcance = {"pontas": bloco_alc}
+                    verificados += 1
+            if verificados:
+                logs.append(f"Zabbix alcance: {verificados} rota(s) com leitura ICMP das pontas.")
+    return logs

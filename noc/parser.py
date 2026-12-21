@@ -83,6 +83,8 @@ class Alerta:
 
     origem: str = "ZABBIX"
     avisos: list[str] = field(default_factory=list)
+    event_id: str = ""
+    trigger_id: str = ""
 
     @property
     def chave(self) -> tuple[str, str]:

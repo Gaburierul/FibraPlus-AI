@@ -87,8 +87,14 @@ def payload_para_alerta(payload: dict[str, Any]) -> Alerta:
         raise PayloadInvalido(f"event_value inválido: {valor!r} (esperado '0' ou '1')")
     status = RESOLVIDO if valor == "0" else PROBLEMA
 
-    alerta = Alerta(status=status, equipamento=equipamento, problema=problema,
-                    ip=_texto(payload, "host_ip")[:100] or None)
+    alerta = Alerta(
+        status=status,
+        equipamento=equipamento,
+        problema=problema,
+        ip=_texto(payload, "host_ip")[:100] or None,
+        event_id=event_id,
+        trigger_id=_texto(payload, "trigger_id") or _texto(payload, "object_id"),
+    )
 
     nsev = _texto(payload, "event_nseverity")
     if nsev.isdigit() and int(nsev) in _NOME_SEVERIDADE:

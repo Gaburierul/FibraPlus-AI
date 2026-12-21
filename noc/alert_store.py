@@ -214,6 +214,68 @@ class AlertStore:
             ).fetchone()
             return dict(row) if row else None
 
+    def buscar_ativos_mesma_area(
+        self,
+        equipamentos: list[str],
+        sites: list[str] | None = None,
+        *,
+        excluir_codigos: set[str] | None = None,
+        limite: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Retorna incidentes já abertos anteriormente no mesmo equipamento ou POP/site."""
+        eqs_norm = {e.strip().lower() for e in (equipamentos or []) if (e or "").strip()}
+        prefixos_site = {
+            s.strip().upper()
+            for s in (sites or [])
+            if (s or "").strip() and s.strip().upper() not in {"?", "DESCONHECIDO", "CPE"}
+        }
+        excl = {c.strip().lstrip("#").upper() for c in (excluir_codigos or set()) if c}
+        if not eqs_norm and not prefixos_site:
+            return []
+
+        with self._lock, self._conectar() as conn:
+            rows = conn.execute(
+                """
+                SELECT codigo, equipamento, problema, categoria, status, aberto_em, atualizado_em
+                FROM alertas_incidentes
+                WHERE status != 'RESOLVIDO'
+                  AND UPPER(COALESCE(categoria, '')) != 'CLIENTE'
+                  AND LOWER(COALESCE(problema, '')) NOT LIKE 'cliente:%'
+                ORDER BY atualizado_em DESC, codigo DESC
+                LIMIT 120
+                """
+            ).fetchall()
+
+        achados: list[dict[str, Any]] = []
+        for r in rows:
+            cod = str(r["codigo"] or "").upper()
+            if cod in excl:
+                continue
+            eq = str(r["equipamento"] or "")
+            eq_low = eq.strip().lower()
+            eq_up = eq.strip().upper()
+            mesmo_eq = eq_low in eqs_norm
+            mesmo_site = any(
+                eq_up.startswith(pref + "-") or eq_up == pref
+                for pref in prefixos_site
+            )
+            if not (mesmo_eq or mesmo_site):
+                continue
+            achados.append({
+                "codigo": cod,
+                "equipamento": eq,
+                "problema": str(r["problema"] or ""),
+                "categoria": str(r["categoria"] or ""),
+                "status": str(r["status"] or "ATIVO"),
+                "aberto_em": str(r["aberto_em"] or ""),
+                "mesmo_equipamento": mesmo_eq,
+            })
+            if len(achados) >= max(1, min(limite, 10)):
+                break
+        # Prioriza incidentes do mesmo equipamento antes de outros equipamentos do mesmo POP
+        achados.sort(key=lambda x: (0 if x["mesmo_equipamento"] else 1, x["aberto_em"]), reverse=False)
+        return achados[:limite]
+
     def vincular_correlacao(self, correlacao: Correlacao) -> dict[str, Any]:
         """Atribui/reutiliza códigos ``ALT_XXXX`` para cada ocorrência do lote.
 
