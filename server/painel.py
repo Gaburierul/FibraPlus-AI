@@ -16,6 +16,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -24,7 +25,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -41,6 +42,21 @@ from noc.agente_investigacao import (  # noqa: E402
     modelo_chat_padrao_ativo,
     obter_modelos_disponiveis,
     resolver_modelo,
+)
+from noc.anexos import (  # noqa: E402
+    MAX_ANEXOS_POR_CONVERSA,
+    MAX_ANEXOS_POR_MENSAGEM,
+    MAX_BYTES_ANEXO,
+    PASTA_ANEXOS_PADRAO,
+    TTL_ORFAO_SEGUNDOS,
+    AnexoErro,
+    ler_bytes_anexo,
+    limite_disco_anexos_bytes,
+    processar_e_salvar_anexo,
+    remover_arquivo_anexo,
+    remover_pasta_conversa,
+    resumo_config_anexos,
+    validar_id_seguro,
 )
 from noc.branding import info_marca_publica, monograma_marca, nome_marca  # noqa: E402
 from noc.llm_provider import (  # noqa: E402
@@ -90,6 +106,7 @@ from noc.relatorios import (  # noqa: E402
 
 PASTA_ESTATICOS = Path(__file__).resolve().parent / "static" / "painel"
 PASTA_RELATORIOS = PASTA_RELATORIOS_PADRAO
+PASTA_ANEXOS = PASTA_ANEXOS_PADRAO
 PASTA_LOGS_PAINEL = RAIZ / "logs"
 PASTA_LOGS_PAINEL.mkdir(exist_ok=True)
 log_painel = logging.getLogger("noc.painel")
@@ -219,8 +236,9 @@ class AtualizarConversaReq(BaseModel):
 
 
 class NovaMensagemReq(BaseModel):
-    conteudo: str = Field(..., min_length=1, max_length=32000)
+    conteudo: str = Field(default="", max_length=32000)
     modelo: str | None = Field(default=None, max_length=120)
+    anexo_ids: list[str] = Field(default_factory=list, max_length=MAX_ANEXOS_POR_MENSAGEM)
 
 
 class GerarRelatorioReq(BaseModel):
@@ -554,6 +572,7 @@ async def obter_config(sessao: SessaoUsuario = DEP_AUTENTICADO) -> dict[str, Any
         "provedor_ativo": "nvidia" if (not sessao.eh_admin or (provedor_chat() == "nvidia" and nv_ok)) else "gemini",
         "fallback_gemini": fallback_gemini_ativo() if sessao.eh_admin else False,
         "integracoes": integracoes,
+        "anexos": resumo_config_anexos(),
     }
 
 
@@ -623,7 +642,164 @@ async def excluir_conversa(
     chat_jobs.limpar_conversa(conversa_id)
     if not store.excluir_conversa(conversa_id):
         raise HTTPException(status_code=404, detail="Conversa não encontrada.")
+    remover_pasta_conversa(conversa_id, base_dir=PASTA_ANEXOS)
     return {"ok": True, "id": conversa_id}
+
+
+# ---------------------------------------------------------------------------
+# Anexos Seguros de Chat (imagens + logs/configs/CSV/PDF/XLSX)
+# ---------------------------------------------------------------------------
+
+def _nome_disposition_seguro(nome: str) -> str:
+    limpo = re.sub(r"[^A-Za-z0-9._ -]", "_", str(nome or "anexo")).strip(" .")
+    return (limpo[:100] or "anexo")
+
+
+def _limpar_orfaos_silencioso() -> None:
+    try:
+        caminhos = store.limpar_anexos_orfaos(TTL_ORFAO_SEGUNDOS)
+        for rel in caminhos:
+            remover_arquivo_anexo(rel, base_dir=PASTA_ANEXOS)
+    except Exception:  # noqa: BLE001
+        log_painel.debug("Falha silenciosa ao limpar anexos órfãos.", exc_info=True)
+
+
+UPLOAD_ARQUIVO = File(...)
+
+
+@app.post("/api/conversas/{conversa_id}/anexos", status_code=201)
+async def enviar_anexo_chat(
+    conversa_id: str,
+    arquivo: UploadFile = UPLOAD_ARQUIVO,
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> dict[str, Any]:
+    """Valida, higieniza e armazena um anexo vinculado à conversa antes do envio da mensagem."""
+    _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
+    _limpar_orfaos_silencioso()
+
+    if store.contar_anexos_conversa(conversa_id) >= MAX_ANEXOS_POR_CONVERSA:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Limite máximo de {MAX_ANEXOS_POR_CONVERSA} anexos por conversa atingido. Crie uma nova verificação.",
+        )
+
+    cota_disco = limite_disco_anexos_bytes()
+    uso_atual = store.total_bytes_anexos()
+    if uso_atual >= cota_disco:
+        raise HTTPException(
+            status_code=507,
+            detail="Cota global de armazenamento de anexos atingida no servidor. Exclua conversas antigas para liberar espaço.",
+        )
+
+    # Leitura em chunks com teto rígido para evitar consumo excessivo de RAM antes da validação
+    buf = bytearray()
+    try:
+        while True:
+            bloco = await arquivo.read(65_536)
+            if not bloco:
+                break
+            buf.extend(bloco)
+            if len(buf) > MAX_BYTES_ANEXO:
+                mb = MAX_BYTES_ANEXO // (1024 * 1024)
+                raise HTTPException(status_code=413, detail=f"Arquivo excede o limite máximo de {mb} MB.")
+    finally:
+        await arquivo.close()
+
+    if (uso_atual + len(buf)) > cota_disco:
+        raise HTTPException(
+            status_code=507,
+            detail="Este arquivo ultrapassaria a cota global de armazenamento de anexos do servidor.",
+        )
+
+    try:
+        proc = await asyncio.to_thread(
+            processar_e_salvar_anexo,
+            conversa_id=conversa_id,
+            nome_arquivo=arquivo.filename,
+            dados=bytes(buf),
+            base_dir=PASTA_ANEXOS,
+        )
+    except AnexoErro as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+
+    try:
+        registro = store.salvar_anexo(
+            anexo_id=proc.id,
+            conversa_id=proc.conversa_id,
+            dono=sessao.usuario,
+            nome_original=proc.nome_original,
+            mime_type=proc.mime_type,
+            categoria=proc.categoria,
+            tamanho_bytes=proc.tamanho_bytes,
+            largura=proc.largura,
+            altura=proc.altura,
+            caminho_relativo=proc.caminho_relativo,
+            texto_extraido=proc.texto_extraido,
+            metadados=proc.metadados,
+        )
+    except Exception:
+        remover_arquivo_anexo(proc.caminho_relativo, base_dir=PASTA_ANEXOS)
+        raise
+
+    return {"anexo": registro}
+
+
+@app.get("/api/conversas/{conversa_id}/anexos/{anexo_id}")
+async def baixar_anexo_chat(
+    conversa_id: str,
+    anexo_id: str,
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> Response:
+    """Entrega o anexo somente ao dono da conversa (ou admin), com headers de isolamento."""
+    try:
+        validar_id_seguro(conversa_id, "conversa_id")
+        validar_id_seguro(anexo_id, "anexo_id")
+    except AnexoErro as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
+    anexo = store.obter_anexo(anexo_id, conversa_id=conversa_id, incluir_interno=True)
+    if anexo is None:
+        raise HTTPException(status_code=404, detail="Anexo não encontrado.")
+    dados = ler_bytes_anexo(anexo.get("caminho_relativo", ""), base_dir=PASTA_ANEXOS)
+    if dados is None:
+        raise HTTPException(status_code=404, detail="Arquivo do anexo indisponível.")
+
+    eh_imagem_segura = anexo.get("categoria") == "imagem" and anexo.get("mime_type") in {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+    }
+    nome_disp = _nome_disposition_seguro(anexo.get("nome_original", "anexo"))
+    disposition = f'inline; filename="{nome_disp}"' if eh_imagem_segura else f'attachment; filename="{nome_disp}"'
+    return Response(
+        content=dados,
+        media_type=anexo.get("mime_type") or "application/octet-stream",
+        headers={
+            "Content-Disposition": disposition,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@app.delete("/api/conversas/{conversa_id}/anexos/{anexo_id}")
+async def excluir_anexo_pendente_chat(
+    conversa_id: str,
+    anexo_id: str,
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> dict[str, Any]:
+    """Remove um anexo pendente (ainda não enviado em mensagem) da conversa."""
+    try:
+        validar_id_seguro(conversa_id, "conversa_id")
+        validar_id_seguro(anexo_id, "anexo_id")
+    except AnexoErro as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
+    removido = store.excluir_anexo(anexo_id, conversa_id, somente_livre=True)
+    if removido is None:
+        raise HTTPException(status_code=404, detail="Anexo pendente não encontrado.")
+    remover_arquivo_anexo(removido.get("caminho_relativo", ""), base_dir=PASTA_ANEXOS)
+    return {"ok": True, "id": anexo_id}
 
 
 # ---------------------------------------------------------------------------
@@ -646,8 +822,9 @@ def _chamar_investigador(
     model_id: str,
     papel: str,
     cancel_event: Any,
+    anexos_atuais: list[dict[str, Any]] | None = None,
 ):
-    """Encaminha a investigação ao agente passando ``cancel_event`` quando suportado pela assinatura."""
+    """Encaminha a investigação ao agente passando ``cancel_event`` e ``anexos_atuais`` quando suportados."""
     kwargs: dict[str, Any] = {
         "historico_mensagens": historico_anterior,
         "modelo": model_id,
@@ -655,10 +832,11 @@ def _chamar_investigador(
     }
     try:
         sig = inspect.signature(investigar_streaming)
-        if "cancel_event" in sig.parameters or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        ):
+        tem_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if "cancel_event" in sig.parameters or tem_varkw:
             kwargs["cancel_event"] = cancel_event
+        if anexos_atuais and ("anexos_atuais" in sig.parameters or tem_varkw):
+            kwargs["anexos_atuais"] = anexos_atuais
     except (TypeError, ValueError):
         pass
     return investigar_streaming(pergunta, **kwargs)
@@ -670,12 +848,37 @@ async def enviar_mensagem_chat(
     req: NovaMensagemReq,
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ):
-    """Persiste a pergunta, inicia a investigação desacoplada em background e abre o stream SSE."""
+    """Persiste a pergunta, vincula eventuais anexos e inicia a investigação em background via SSE."""
     conv = _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
 
+    anexo_ids_unicos = list(dict.fromkeys(str(aid).strip() for aid in (req.anexo_ids or []) if str(aid).strip()))
+    if len(anexo_ids_unicos) > MAX_ANEXOS_POR_MENSAGEM:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Máximo de {MAX_ANEXOS_POR_MENSAGEM} anexos por mensagem.",
+        )
+
+    anexos_validos: list[dict[str, Any]] = []
+    if anexo_ids_unicos:
+        anexos_validos = store.obter_anexos_por_ids(
+            conversa_id,
+            anexo_ids_unicos,
+            somente_livres=True,
+            incluir_interno=True,
+        )
+        if len(anexos_validos) != len(anexo_ids_unicos):
+            raise HTTPException(
+                status_code=400,
+                detail="Um ou mais anexos informados são inválidos, já foram enviados ou não pertencem a esta conversa.",
+            )
+        for ax in anexos_validos:
+            ax["base_dir"] = str(PASTA_ANEXOS)
+
     pergunta = req.conteudo.strip()
-    if not pergunta:
-        raise HTTPException(status_code=400, detail="A mensagem não pode estar vazia.")
+    if not pergunta and not anexos_validos:
+        raise HTTPException(status_code=400, detail="Envie uma mensagem ou ao menos um anexo.")
+    if not pergunta and anexos_validos:
+        pergunta = "Analise os anexos enviados e relacione com os dados operacionais do NOC quando aplicável."
 
     modelo_escolhido = req.modelo if req.modelo is not None else (
         None if (not sessao.eh_admin and eh_modelo_pago(conv.get("modelo"))) else conv.get("modelo")
@@ -686,10 +889,15 @@ async def enviar_mensagem_chat(
 
     novo_titulo: str | None = None
     if not historico_anterior and conv.get("titulo") in {"Nova verificação", "Nova conversa"}:
-        novo_titulo = _gerar_titulo_automatico(pergunta)
+        if req.conteudo.strip():
+            novo_titulo = _gerar_titulo_automatico(req.conteudo.strip())
+        elif anexos_validos:
+            novo_titulo = _gerar_titulo_automatico(f"Análise de {anexos_validos[0].get('nome_original', 'anexo')}")
 
     def _persistir_pergunta_inicial() -> None:
-        store.salvar_mensagem(conversa_id, "user", pergunta, modelo=model_id)
+        msg_salva = store.salvar_mensagem(conversa_id, "user", pergunta, modelo=model_id)
+        if anexo_ids_unicos and msg_salva.get("id") is not None:
+            store.vincular_anexos_mensagem(conversa_id, int(msg_salva["id"]), anexo_ids_unicos)
         if novo_titulo:
             store.atualizar_conversa(conversa_id, titulo=novo_titulo, modelo=model_id)
 
@@ -708,6 +916,7 @@ async def enviar_mensagem_chat(
                 model_id=model_id,
                 papel=sessao.papel,
                 cancel_event=cancel_ev,
+                anexos_atuais=anexos_validos,
             ),
             store=store,
             logger=log_painel,

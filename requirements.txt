@@ -4,6 +4,11 @@ google-genai>=3.2.0
 pydantic>=2.0
 fastapi>=0.110
 uvicorn>=0.29
+python-multipart>=0.0.18
+# Anexos seguros no painel (imagens, PDFs e planilhas XLSX)
+Pillow>=12.0.0
+pypdf>=6.0.0
+openpyxl>=3.1.5
 # Pisos mínimos de segurança (CVEs transitivas validadas via pip-audit)
 certifi>=2026.10.18
 pyasn1>=0.6.5

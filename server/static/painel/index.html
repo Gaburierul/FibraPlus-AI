@@ -7,8 +7,8 @@
   <title>AI NOC — Painel de Investigação</title>
   <link rel="icon" type="image/svg+xml" href="/api/brand/favicon.svg" />
   <link rel="shortcut icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=noc9" />
-  <script src="/static/theme_init.js?v=noc9"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=noc10" />
+  <script src="/static/theme_init.js?v=noc10"></script>
 </head>
 <body>
   <!-- Overlay de Autenticação (User vs Admin) -->
@@ -393,14 +393,41 @@
       <!-- Barra de Entrada -->
       <footer class="composer-wrap">
         <form class="composer" id="form-chat">
+          <div class="composer-drop-hint" id="composer-drop-hint" aria-hidden="true">
+            Solte imagens ou arquivos aqui (máx. 3 por mensagem · 10 MB)
+          </div>
+          <div class="composer-attachments hidden" id="composer-anexos" aria-live="polite"></div>
+          <div class="composer-attach-error hidden" id="composer-anexo-erro" role="alert"></div>
           <textarea
             id="input-mensagem"
             rows="1"
-            placeholder="Descreva o incidente, equipamento, site externo, cidade, login ou IP..."
+            placeholder="Descreva o incidente, equipamento, site externo, cidade, login ou IP — ou cole prints (Ctrl+V) / anexe logs..."
             autocomplete="off"
           ></textarea>
+          <input
+            id="input-anexos"
+            type="file"
+            multiple
+            hidden
+            accept=".png,.jpg,.jpeg,.webp,.txt,.log,.cfg,.conf,.ini,.csv,.tsv,.json,.jsonl,.md,.yaml,.yml,.pdf,.xlsx"
+          />
           <div class="composer-actions">
-            <span class="composer-meta" id="composer-meta">Modelo ativo: carregando...</span>
+            <div class="composer-left-actions">
+              <button
+                class="btn-attach"
+                id="btn-anexar"
+                type="button"
+                title="Anexar imagens, logs, configs, CSV, PDF ou XLSX (até 3 arquivos · máx. 10 MB · aceita Ctrl+V e arrastar)"
+                aria-label="Anexar arquivos ou imagens"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span class="attach-label">Anexar</span>
+                <span class="attach-count hidden" id="attach-count">0/3</span>
+              </button>
+              <span class="composer-meta" id="composer-meta">Modelo ativo: carregando...</span>
+            </div>
             <div class="composer-buttons">
               <button class="btn-secondary btn-sm hidden" id="btn-cancelar" type="button">Interromper</button>
               <button class="btn-primary btn-send" id="btn-enviar" type="submit" aria-label="Enviar verificação">
@@ -416,13 +443,33 @@
     </main>
   </div>
 
+  <!-- Lightbox de Visualização de Imagens Anexadas -->
+  <div class="lightbox-overlay hidden" id="anexo-lightbox" role="dialog" aria-modal="true" aria-label="Visualizar imagem anexada">
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <span class="lightbox-title" id="lightbox-title">Imagem anexada</span>
+        <div class="lightbox-actions">
+          <a class="btn-secondary btn-xs" id="lightbox-download" href="#" download>Baixar</a>
+          <button class="icon-btn" id="btn-fechar-lightbox" type="button" aria-label="Fechar visualização">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" src="" alt="Visualização ampliada do anexo" />
+      </div>
+    </div>
+  </div>
+
   <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
-  <script src="/static/utils.js?v=noc9"></script>
-  <script src="/static/plantao.js?v=noc9"></script>
-  <script src="/static/filtros_alertas.js?v=noc9"></script>
-  <script src="/static/alertas_feed.js?v=noc9"></script>
-  <script src="/static/usuarios.js?v=noc9"></script>
-  <script src="/static/quick_panels.js?v=noc9"></script>
-  <script src="/static/app.js?v=noc9"></script>
+  <script src="/static/utils.js?v=noc10"></script>
+  <script src="/static/plantao.js?v=noc10"></script>
+  <script src="/static/filtros_alertas.js?v=noc10"></script>
+  <script src="/static/alertas_feed.js?v=noc10"></script>
+  <script src="/static/usuarios.js?v=noc10"></script>
+  <script src="/static/quick_panels.js?v=noc10"></script>
+  <script src="/static/app.js?v=noc10"></script>
 </body>
 </html>

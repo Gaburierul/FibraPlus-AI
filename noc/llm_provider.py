@@ -41,10 +41,18 @@ _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTAL
 class NvidiaErro(RuntimeError):
     """Erro seguro da API NVIDIA NIM (nunca contém a chave de API)."""
 
-    def __init__(self, mensagem: str, *, status_code: int | None = None, transitorio: bool = False):
+    def __init__(
+        self,
+        mensagem: str,
+        *,
+        status_code: int | None = None,
+        transitorio: bool = False,
+        visao_indisponivel: bool = False,
+    ):
         super().__init__(mensagem)
         self.status_code = status_code
         self.transitorio = transitorio
+        self.visao_indisponivel = visao_indisponivel
 
 
 def _bool_env(nome: str, padrao: bool) -> bool:
@@ -214,9 +222,14 @@ def _tratar_erro_http(resp: requests.Response) -> NvidiaErro:
                 detalhe = str(corpo["detail"])[:180]
     except ValueError:
         pass
-    transitorio = code in {429, 500, 502, 503, 504}
+    det_low = detalhe.lower()
+    visao_indisponivel = (
+        ("content safety screening" in det_low or "safety screening" in det_low)
+        or (code in {400, 422, 503} and "image" in det_low and any(k in det_low for k in ("unavailable", "unsupported", "not supported")))
+    )
+    transitorio = (code in {429, 500, 502, 503, 504}) and not visao_indisponivel
     msg = f"NVIDIA NIM recusou a requisição (HTTP {code})" + (f": {detalhe}" if detalhe else ".")
-    return NvidiaErro(msg, status_code=code, transitorio=transitorio)
+    return NvidiaErro(msg, status_code=code, transitorio=transitorio, visao_indisponivel=visao_indisponivel)
 
 
 def chamar_nvidia_json(

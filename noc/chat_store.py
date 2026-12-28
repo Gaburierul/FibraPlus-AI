@@ -13,7 +13,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +92,34 @@ class ChatStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_conversas_dono ON conversas(dono, atualizada_em DESC)"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS anexos (
+                    id TEXT PRIMARY KEY,
+                    conversa_id TEXT NOT NULL,
+                    mensagem_id INTEGER,
+                    dono TEXT NOT NULL DEFAULT 'admin',
+                    nome_original TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    categoria TEXT NOT NULL,
+                    tamanho_bytes INTEGER NOT NULL,
+                    largura INTEGER,
+                    altura INTEGER,
+                    caminho_relativo TEXT NOT NULL,
+                    texto_extraido TEXT NOT NULL DEFAULT '',
+                    metadados_json TEXT NOT NULL DEFAULT '{}',
+                    criada_em TEXT NOT NULL,
+                    FOREIGN KEY (conversa_id) REFERENCES conversas(id) ON DELETE CASCADE,
+                    FOREIGN KEY (mensagem_id) REFERENCES mensagens(id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_anexos_conversa ON anexos(conversa_id, criada_em)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_anexos_mensagem ON anexos(mensagem_id)"
+            )
             conn.commit()
 
     def criar_conversa(
@@ -161,6 +189,34 @@ class ChatStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    @staticmethod
+    def _serializar_anexo(row: sqlite3.Row, *, incluir_interno: bool = False) -> dict[str, Any]:
+        try:
+            meta = json.loads(row["metadados_json"] or "{}")
+            if not isinstance(meta, dict):
+                meta = {}
+        except ValueError:
+            meta = {}
+        dados: dict[str, Any] = {
+            "id": row["id"],
+            "conversa_id": row["conversa_id"],
+            "mensagem_id": row["mensagem_id"],
+            "nome_original": row["nome_original"],
+            "mime_type": row["mime_type"],
+            "categoria": row["categoria"],
+            "tamanho_bytes": int(row["tamanho_bytes"] or 0),
+            "largura": row["largura"],
+            "altura": row["altura"],
+            "metadados": meta,
+            "criada_em": row["criada_em"],
+            "url": f"/api/conversas/{row['conversa_id']}/anexos/{row['id']}",
+        }
+        if incluir_interno:
+            dados["dono"] = row["dono"]
+            dados["caminho_relativo"] = row["caminho_relativo"]
+            dados["texto_extraido"] = row["texto_extraido"] or ""
+        return dados
+
     def obter_conversa(self, conversa_id: str) -> dict[str, Any] | None:
         with self._lock, self._conectar() as conn:
             row = conn.execute(
@@ -178,6 +234,25 @@ class ChatStore:
                 """,
                 (conversa_id,),
             ).fetchall()
+            anexos_rows = conn.execute(
+                """
+                SELECT id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria,
+                       tamanho_bytes, largura, altura, caminho_relativo, texto_extraido,
+                       metadados_json, criada_em
+                FROM anexos
+                WHERE conversa_id = ? AND mensagem_id IS NOT NULL
+                ORDER BY criada_em ASC, id ASC
+                """,
+                (conversa_id,),
+            ).fetchall()
+
+        anexos_por_msg: dict[int, list[dict[str, Any]]] = {}
+        for ar in anexos_rows:
+            mid = ar["mensagem_id"]
+            if mid is not None:
+                anexos_por_msg.setdefault(int(mid), []).append(
+                    self._serializar_anexo(ar, incluir_interno=False)
+                )
 
         mensagens = []
         for m in msgs:
@@ -196,6 +271,7 @@ class ChatStore:
                 "modelo": m["modelo"],
                 "ferramentas": ferramentas,
                 "tokens": tokens,
+                "anexos": anexos_por_msg.get(int(m["id"]), []),
                 "criada_em": m["criada_em"],
             })
 
@@ -279,5 +355,209 @@ class ChatStore:
             "modelo": modelo,
             "ferramentas": ferramentas or [],
             "tokens": tokens or {},
+            "anexos": [],
             "criada_em": agora,
         }
+
+    # ------------------------------------------------------------------
+    # Anexos de conversa/mensagem
+    # ------------------------------------------------------------------
+
+    def salvar_anexo(
+        self,
+        *,
+        anexo_id: str,
+        conversa_id: str,
+        dono: str,
+        nome_original: str,
+        mime_type: str,
+        categoria: str,
+        tamanho_bytes: int,
+        caminho_relativo: str,
+        largura: int | None = None,
+        altura: int | None = None,
+        texto_extraido: str = "",
+        metadados: dict[str, Any] | None = None,
+        mensagem_id: int | None = None,
+    ) -> dict[str, Any]:
+        agora = _agora_iso()
+        meta_json = json.dumps(metadados or {}, ensure_ascii=False)
+        with self._lock, self._conectar() as conn:
+            conn.execute(
+                """
+                INSERT INTO anexos (
+                    id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria,
+                    tamanho_bytes, largura, altura, caminho_relativo, texto_extraido,
+                    metadados_json, criada_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    anexo_id,
+                    conversa_id,
+                    mensagem_id,
+                    (dono or "admin").strip() or "admin",
+                    nome_original,
+                    mime_type,
+                    categoria,
+                    int(tamanho_bytes),
+                    largura,
+                    altura,
+                    caminho_relativo,
+                    texto_extraido or "",
+                    meta_json,
+                    agora,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria,
+                       tamanho_bytes, largura, altura, caminho_relativo, texto_extraido,
+                       metadados_json, criada_em
+                FROM anexos
+                WHERE id = ?
+                """,
+                (anexo_id,),
+            ).fetchone()
+            conn.commit()
+        return self._serializar_anexo(row, incluir_interno=False) if row else {}
+
+    def contar_anexos_conversa(self, conversa_id: str) -> int:
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(
+                "SELECT COUNT(1) AS total FROM anexos WHERE conversa_id = ?",
+                (conversa_id,),
+            ).fetchone()
+        return int(row["total"]) if row else 0
+
+    def total_bytes_anexos(self) -> int:
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(tamanho_bytes), 0) AS total FROM anexos"
+            ).fetchone()
+        return int(row["total"]) if row else 0
+
+    def obter_anexo(
+        self,
+        anexo_id: str,
+        *,
+        conversa_id: str | None = None,
+        incluir_interno: bool = False,
+    ) -> dict[str, Any] | None:
+        sql = (
+            "SELECT id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria, "
+            "tamanho_bytes, largura, altura, caminho_relativo, texto_extraido, metadados_json, criada_em "
+            "FROM anexos WHERE id = ?"
+        )
+        params: list[Any] = [anexo_id]
+        if conversa_id is not None:
+            sql += " AND conversa_id = ?"
+            params.append(conversa_id)
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(sql, params).fetchone()
+        if row is None:
+            return None
+        return self._serializar_anexo(row, incluir_interno=incluir_interno)
+
+    def obter_anexos_por_ids(
+        self,
+        conversa_id: str,
+        anexo_ids: list[str],
+        *,
+        somente_livres: bool = False,
+        incluir_interno: bool = False,
+    ) -> list[dict[str, Any]]:
+        ids_limpos = list(dict.fromkeys(str(i).strip() for i in anexo_ids if str(i).strip()))
+        if not ids_limpos:
+            return []
+        placeholders = ",".join("?" for _ in ids_limpos)
+        cond_livre = " AND mensagem_id IS NULL" if somente_livres else ""
+        sql = (
+            "SELECT id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria, "
+            "tamanho_bytes, largura, altura, caminho_relativo, texto_extraido, metadados_json, criada_em "
+            f"FROM anexos WHERE conversa_id = ? AND id IN ({placeholders}){cond_livre}"
+        )
+        with self._lock, self._conectar() as conn:
+            rows = conn.execute(sql, [conversa_id, *ids_limpos]).fetchall()
+        por_id = {r["id"]: self._serializar_anexo(r, incluir_interno=incluir_interno) for r in rows}
+        return [por_id[i] for i in ids_limpos if i in por_id]
+
+    def vincular_anexos_mensagem(
+        self,
+        conversa_id: str,
+        mensagem_id: int,
+        anexo_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        ids_limpos = list(dict.fromkeys(str(i).strip() for i in anexo_ids if str(i).strip()))
+        if not ids_limpos:
+            return []
+        placeholders = ",".join("?" for _ in ids_limpos)
+        with self._lock, self._conectar() as conn:
+            conn.execute(
+                f"""
+                UPDATE anexos
+                SET mensagem_id = ?
+                WHERE conversa_id = ? AND mensagem_id IS NULL AND id IN ({placeholders})
+                """,
+                [int(mensagem_id), conversa_id, *ids_limpos],
+            )
+            rows = conn.execute(
+                f"""
+                SELECT id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria,
+                       tamanho_bytes, largura, altura, caminho_relativo, texto_extraido,
+                       metadados_json, criada_em
+                FROM anexos
+                WHERE conversa_id = ? AND mensagem_id = ? AND id IN ({placeholders})
+                """,
+                [conversa_id, int(mensagem_id), *ids_limpos],
+            ).fetchall()
+            conn.commit()
+        por_id = {r["id"]: self._serializar_anexo(r, incluir_interno=True) for r in rows}
+        return [por_id[i] for i in ids_limpos if i in por_id]
+
+    def excluir_anexo(
+        self,
+        anexo_id: str,
+        conversa_id: str,
+        *,
+        somente_livre: bool = True,
+    ) -> dict[str, Any] | None:
+        cond = " AND mensagem_id IS NULL" if somente_livre else ""
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(
+                f"""
+                SELECT id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria,
+                       tamanho_bytes, largura, altura, caminho_relativo, texto_extraido,
+                       metadados_json, criada_em
+                FROM anexos
+                WHERE id = ? AND conversa_id = ?{cond}
+                """,
+                (anexo_id, conversa_id),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("DELETE FROM anexos WHERE id = ? AND conversa_id = ?", (anexo_id, conversa_id))
+            conn.commit()
+        return self._serializar_anexo(row, incluir_interno=True)
+
+    def limpar_anexos_orfaos(self, ttl_segundos: int = 7200) -> list[str]:
+        """Remove anexos pendentes (sem mensagem vinculada) mais antigos que ``ttl_segundos``."""
+        corte = (datetime.now(FUSO) - timedelta(seconds=max(60, int(ttl_segundos)))).isoformat(
+            timespec="seconds"
+        )
+        with self._lock, self._conectar() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, caminho_relativo
+                FROM anexos
+                WHERE mensagem_id IS NULL AND criada_em < ?
+                """,
+                (corte,),
+            ).fetchall()
+            if not rows:
+                return []
+            ids = [r["id"] for r in rows]
+            placeholders = ",".join("?" for _ in ids)
+            conn.execute(f"DELETE FROM anexos WHERE id IN ({placeholders})", ids)
+            conn.commit()
+        return [str(r["caminho_relativo"]) for r in rows if r["caminho_relativo"]]

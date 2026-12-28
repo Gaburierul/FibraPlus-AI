@@ -12,6 +12,18 @@
     bgPollTimer: null,
     quickMode: null,
     quickPromptContext: "",
+    anexosConfig: {
+      habilitado: true,
+      max_por_mensagem: 3,
+      max_bytes: 10 * 1024 * 1024,
+      extensoes_aceitas: [
+        ".png", ".jpg", ".jpeg", ".webp",
+        ".txt", ".log", ".cfg", ".conf", ".ini", ".csv", ".tsv", ".json", ".jsonl", ".md", ".yaml", ".yml",
+        ".pdf", ".xlsx",
+      ],
+    },
+    anexosPendentes: [],
+    criacaoConversaPromise: null,
     auth: {
       habilitada: true,
       autenticado: false,
@@ -66,9 +78,19 @@
     messagesContainer: document.getElementById("messages-container"),
     formChat: document.getElementById("form-chat"),
     inputMensagem: document.getElementById("input-mensagem"),
+    inputAnexos: document.getElementById("input-anexos"),
+    btnAnexar: document.getElementById("btn-anexar"),
+    attachCount: document.getElementById("attach-count"),
+    composerAnexos: document.getElementById("composer-anexos"),
+    composerAnexoErro: document.getElementById("composer-anexo-erro"),
     composerMeta: document.getElementById("composer-meta"),
     btnEnviar: document.getElementById("btn-enviar"),
     btnCancelar: document.getElementById("btn-cancelar"),
+    anexoLightbox: document.getElementById("anexo-lightbox"),
+    lightboxTitle: document.getElementById("lightbox-title"),
+    lightboxImg: document.getElementById("lightbox-img"),
+    lightboxDownload: document.getElementById("lightbox-download"),
+    btnFecharLightbox: document.getElementById("btn-fechar-lightbox"),
     quickPanel: document.getElementById("quick-panel"),
     quickPanelTitle: document.getElementById("quick-panel-title"),
     quickPanelSub: document.getElementById("quick-panel-sub"),
@@ -322,6 +344,7 @@
       // ignora erro de rede ao limpar sessão local
     }
     state.conversaId = null;
+    limparAnexosPendentes({ removerNoServidor: false });
     salvarConversaAtivaStorage(null);
     state.conversas = [];
     state.modelos = [];
@@ -444,6 +467,12 @@
         state.modelos = cfg.modelos;
         renderizarSeletorModelos(cfg.modelos);
       }
+      if (cfg.anexos && typeof cfg.anexos === "object") {
+        state.anexosConfig = { ...state.anexosConfig, ...cfg.anexos };
+        if (el.inputAnexos && Array.isArray(cfg.anexos.extensoes_aceitas)) {
+          el.inputAnexos.setAttribute("accept", cfg.anexos.extensoes_aceitas.join(","));
+        }
+      }
       if (cfg.modelo_padrao) definirModelo(cfg.modelo_padrao);
       const integ = cfg.integracoes || {};
       const nomes = [
@@ -518,6 +547,9 @@
 
   async function abrirConversa(conversaId, { semReattach = false } = {}) {
     desanexarStreamVisual();
+    if (state.conversaId !== conversaId) {
+      limparAnexosPendentes({ removerNoServidor: true });
+    }
     state.conversaId = conversaId;
     const resp = await fetch(`/api/conversas/${encodeURIComponent(conversaId)}`);
     if (resp.status === 401) {
@@ -582,6 +614,13 @@
         const autor = m.papel === "user" ? "Analista NOC" : `Verificação NOC (${nomeModeloCurto(m.modelo)})`;
         linhas.push(`## ${autor} — ${fmtDataCurta(m.criada_em)}`);
         linhas.push("");
+        if (Array.isArray(m.anexos) && m.anexos.length) {
+          const descAnexos = m.anexos
+            .map((a) => `\`${a.nome_original || "anexo"}\` (${a.categoria || "arquivo"}, ${fmtBytes(a.tamanho_bytes || 0)})`)
+            .join(", ");
+          linhas.push(`> **Anexos:** ${descAnexos}`);
+          linhas.push("");
+        }
         linhas.push(String(m.conteudo || "").trim());
         if (m.papel === "assistant" && m.tokens && m.tokens.total_tokens) {
           const custoTxt = m.custo_estimado && typeof m.custo_estimado.brl === "number"
@@ -618,10 +657,12 @@
 
   function novaVerificacao() {
     desanexarStreamVisual();
+    limparAnexosPendentes({ removerNoServidor: true });
     state.conversaId = null;
     state.streaming = false;
     salvarConversaAtivaStorage(null);
     el.btnEnviar.disabled = false;
+    if (el.btnAnexar) el.btnAnexar.disabled = false;
     el.btnCancelar.classList.add("hidden");
     el.tituloAtivo.textContent = "Nova verificação";
     el.messagesContainer.innerHTML = "";
@@ -639,6 +680,343 @@
       novaVerificacao();
     }
     await carregarConversas(el.buscaConversas.value);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Anexos Seguros (Upload, Ctrl+V, Drag & Drop, Previews e Lightbox)      */
+  /* ---------------------------------------------------------------------- */
+
+  function ehUrlAnexoSegura(url) {
+    const u = String(url || "").trim();
+    if (!u) return false;
+    if (/^\/api\/conversas\/[A-Za-z0-9_-]{4,64}\/anexos\/[A-Za-z0-9_-]{4,64}$/.test(u)) return true;
+    if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(u)) return true;
+    return false;
+  }
+
+  function abrirLightboxImagem(url, titulo) {
+    if (!el.anexoLightbox || !el.lightboxImg || !ehUrlAnexoSegura(url)) return;
+    el.lightboxImg.src = url;
+    if (el.lightboxTitle) el.lightboxTitle.textContent = titulo || "Imagem anexada";
+    if (el.lightboxDownload) {
+      el.lightboxDownload.href = url;
+      el.lightboxDownload.setAttribute("download", titulo || "imagem.png");
+    }
+    el.anexoLightbox.classList.remove("hidden");
+  }
+
+  function fecharLightboxImagem() {
+    if (!el.anexoLightbox) return;
+    el.anexoLightbox.classList.add("hidden");
+    if (el.lightboxImg) el.lightboxImg.src = "";
+  }
+
+  function mostrarErroAnexo(msg) {
+    if (!el.composerAnexoErro) return;
+    const texto = String(msg || "").trim();
+    el.composerAnexoErro.textContent = texto;
+    el.composerAnexoErro.classList.toggle("hidden", !texto);
+  }
+
+  function rotuloExtensaoAnexo(nome, categoria) {
+    const m = String(nome || "").match(/\.([A-Za-z0-9]{1,5})$/);
+    if (m) return m[1].toUpperCase();
+    if (categoria === "documento") return "PDF";
+    if (categoria === "planilha") return "XLSX";
+    if (categoria === "imagem") return "IMG";
+    return "TXT";
+  }
+
+  function criarHtmlAnexosMensagem(anexos) {
+    if (!Array.isArray(anexos) || !anexos.length) return "";
+    const itens = anexos
+      .map((a) => {
+        const nome = a.nome_original || a.nome || "anexo";
+        const urlBruta = a.url || a.previewDataUrl || "";
+        const url = ehUrlAnexoSegura(urlBruta) ? urlBruta : "";
+        const cat = a.categoria || "texto";
+        const tam = fmtBytes(a.tamanho_bytes || a.tamanho || 0);
+        const meta = a.metadados || {};
+        if (cat === "imagem" && url) {
+          const dims = a.largura && a.altura ? `${a.largura}×${a.altura} · ` : "";
+          return `
+            <button class="msg-attach-img-btn" type="button" data-lightbox-url="${esc(url)}" data-lightbox-title="${esc(nome)}" title="Clique para ampliar ${esc(nome)}">
+              <img src="${esc(url)}" alt="${esc(nome)}" loading="lazy" />
+              <span class="msg-attach-img-cap">${esc(nome)} (${esc(dims)}${esc(tam)})</span>
+            </button>`;
+        }
+        const ext = rotuloExtensaoAnexo(nome, cat);
+        const extras = [];
+        extras.push(tam);
+        if (meta.total_paginas) extras.push(`${meta.total_paginas} pág.`);
+        if (meta.segredos_mascarados) extras.push(`${meta.segredos_mascarados} segredo(s) oculto(s)`);
+        if (meta.sem_texto_extraivel) extras.push("PDF escaneado");
+        return `
+          <a class="msg-attach-file" href="${esc(url || "#")}" download="${esc(nome)}" title="Baixar ${esc(nome)}">
+            <span class="attach-icon-box">${esc(ext)}</span>
+            <span class="attach-meta">
+              <span class="attach-name">${esc(nome)}</span>
+              <span class="attach-sub">${esc(extras.join(" · "))}</span>
+            </span>
+          </a>`;
+      })
+      .join("");
+    return `<div class="msg-attachments">${itens}</div>`;
+  }
+
+  function atualizarEstadoBotoesAnexo() {
+    const qtd = state.anexosPendentes.length;
+    const maxQtd = Number(state.anexosConfig.max_por_mensagem || 3);
+    const enviando = state.anexosPendentes.some((a) => a.status === "enviando");
+    if (el.attachCount) {
+      el.attachCount.textContent = `${qtd}/${maxQtd}`;
+      el.attachCount.classList.toggle("hidden", qtd === 0);
+    }
+    if (el.btnAnexar) {
+      el.btnAnexar.disabled = state.streaming || qtd >= maxQtd;
+    }
+    if (el.btnEnviar) {
+      el.btnEnviar.disabled = state.streaming || enviando;
+    }
+  }
+
+  function renderAnexosPendentes() {
+    if (!el.composerAnexos) return;
+    const lista = state.anexosPendentes || [];
+    el.composerAnexos.classList.toggle("hidden", lista.length === 0);
+    if (!lista.length) {
+      el.composerAnexos.innerHTML = "";
+      atualizarEstadoBotoesAnexo();
+      return;
+    }
+    el.composerAnexos.innerHTML = lista
+      .map((item) => {
+        const ehImg = item.categoria === "imagem";
+        const srcBruta = item.previewDataUrl || item.url || "";
+        const previewSrc = ehUrlAnexoSegura(srcBruta) ? srcBruta : "";
+        const icone = ehImg && previewSrc
+          ? `<img class="attach-thumb" src="${esc(previewSrc)}" alt="${esc(item.nome)}" data-lightbox-url="${esc(previewSrc)}" data-lightbox-title="${esc(item.nome)}" />`
+          : `<span class="attach-icon-box">${esc(rotuloExtensaoAnexo(item.nome, item.categoria))}</span>`;
+        let sub = item.status === "enviando" ? "Enviando..." : fmtBytes(item.tamanho || 0);
+        if (item.status === "pronto") {
+          const detalhes = [fmtBytes(item.tamanho || 0)];
+          const meta = item.metadados || {};
+          if (item.largura && item.altura) detalhes.push(`${item.largura}×${item.altura}`);
+          if (meta.total_paginas) detalhes.push(`${meta.total_paginas} pág.`);
+          if (meta.segredos_mascarados) detalhes.push(`${meta.segredos_mascarados} segredo(s) oculto(s)`);
+          if (meta.sem_texto_extraivel) detalhes.push("sem texto (escaneado)");
+          sub = detalhes.join(" · ");
+        }
+        return `
+          <div class="attach-chip ${item.status === "enviando" ? "uploading" : ""}" data-temp-id="${esc(item.tempId)}">
+            ${icone}
+            <div class="attach-meta">
+              <span class="attach-name" title="${esc(item.nome)}">${esc(item.nome)}</span>
+              <span class="attach-sub">${esc(sub)}</span>
+            </div>
+            <button class="attach-remove" type="button" data-remove-attach="${esc(item.tempId)}" title="Remover anexo" aria-label="Remover anexo">×</button>
+          </div>`;
+      })
+      .join("");
+    atualizarEstadoBotoesAnexo();
+  }
+
+  function limparAnexosPendentes({ removerNoServidor = false } = {}) {
+    const antigos = state.anexosPendentes || [];
+    state.anexosPendentes = [];
+    mostrarErroAnexo("");
+    renderAnexosPendentes();
+    if (removerNoServidor) {
+      antigos.forEach((item) => {
+        if (item.id && item.conversaId) {
+          fetch(
+            `/api/conversas/${encodeURIComponent(item.conversaId)}/anexos/${encodeURIComponent(item.id)}`,
+            { method: "DELETE" }
+          ).catch(() => {});
+        }
+      });
+    }
+  }
+
+  async function removerAnexoPendente(tempId) {
+    const idx = state.anexosPendentes.findIndex((a) => a.tempId === tempId);
+    if (idx === -1) return;
+    const [removido] = state.anexosPendentes.splice(idx, 1);
+    mostrarErroAnexo("");
+    renderAnexosPendentes();
+    if (removido && removido.id && removido.conversaId) {
+      try {
+        await fetch(
+          `/api/conversas/${encodeURIComponent(removido.conversaId)}/anexos/${encodeURIComponent(removido.id)}`,
+          { method: "DELETE" }
+        );
+      } catch (_) {
+        // Silencioso; TTL de órfãos também garante limpeza
+      }
+    }
+  }
+
+  async function garantirConversaParaAnexo() {
+    if (state.conversaId) return state.conversaId;
+    if (state.criacaoConversaPromise) return state.criacaoConversaPromise;
+    state.criacaoConversaPromise = (async () => {
+      const respCria = await fetch("/api/conversas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ titulo: "Nova verificação", modelo: state.modelo }),
+      });
+      if (respCria.status === 401) {
+        exibirTelaLogin("Sessão expirada. Faça login novamente.");
+        return null;
+      }
+      if (!respCria.ok) {
+        throw new Error("Não foi possível preparar a conversa para receber anexos.");
+      }
+      const nova = await respCria.json();
+      state.conversaId = nova.id;
+      salvarConversaAtivaStorage(nova.id);
+      state.conversas = [
+        { ...nova, em_andamento: false },
+        ...(state.conversas || []).filter((c) => c.id !== nova.id),
+      ];
+      el.historyCount.textContent = String(state.conversas.length);
+      renderListaConversas();
+      return nova.id;
+    })();
+    try {
+      return await state.criacaoConversaPromise;
+    } finally {
+      state.criacaoConversaPromise = null;
+    }
+  }
+
+  function lerPreviewImagemDataUrl(file) {
+    return new Promise((resolve) => {
+      if (!file || !String(file.type || "").startsWith("image/")) {
+        resolve("");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function normalizarNomeClipboard(file) {
+    const raw = (file && file.name ? String(file.name) : "").trim();
+    if (raw && raw.toLowerCase() !== "image.png" && raw.toLowerCase() !== "blob") {
+      return raw;
+    }
+    const agora = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const ext = file && file.type === "image/jpeg" ? ".jpg" : file && file.type === "image/webp" ? ".webp" : ".png";
+    return `print_${agora.getFullYear()}${pad(agora.getMonth() + 1)}${pad(agora.getDate())}_${pad(agora.getHours())}${pad(agora.getMinutes())}${pad(agora.getSeconds())}${ext}`;
+  }
+
+  async function adicionarArquivosPendentes(listaArquivos) {
+    if (state.streaming) return;
+    const arquivos = Array.from(listaArquivos || []).filter(Boolean);
+    if (!arquivos.length) return;
+    mostrarErroAnexo("");
+
+    const maxQtd = Number(state.anexosConfig.max_por_mensagem || 3);
+    const maxBytes = Number(state.anexosConfig.max_bytes || 10 * 1024 * 1024);
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+
+    let conversaAlvoId;
+    try {
+      conversaAlvoId = await garantirConversaParaAnexo();
+    } catch (err) {
+      mostrarErroAnexo(err.message || "Falha ao inicializar conversa para anexos.");
+      return;
+    }
+    if (!conversaAlvoId) return;
+
+    for (const file of arquivos) {
+      if (state.anexosPendentes.length >= maxQtd) {
+        mostrarErroAnexo(`Limite de ${maxQtd} anexos por mensagem atingido.`);
+        break;
+      }
+      if (file.size <= 0) {
+        mostrarErroAnexo(`Arquivo "${file.name || "anexo"}" está vazio.`);
+        continue;
+      }
+      if (file.size > maxBytes) {
+        mostrarErroAnexo(`"${file.name || "Arquivo"}" excede o limite máximo de ${maxMb} MB.`);
+        continue;
+      }
+
+      const nomeSeguro = normalizarNomeClipboard(file);
+      const tempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const ehImg = String(file.type || "").startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(nomeSeguro);
+      const previewDataUrl = ehImg ? await lerPreviewImagemDataUrl(file) : "";
+
+      const item = {
+        tempId,
+        id: null,
+        conversaId: conversaAlvoId,
+        nome: nomeSeguro,
+        mime: file.type || "",
+        categoria: ehImg ? "imagem" : "texto",
+        tamanho: file.size,
+        largura: null,
+        altura: null,
+        previewDataUrl,
+        url: "",
+        metadados: {},
+        status: "enviando",
+      };
+      state.anexosPendentes.push(item);
+      renderAnexosPendentes();
+
+      const fd = new FormData();
+      fd.append("arquivo", file, nomeSeguro);
+
+      try {
+        const resp = await fetch(`/api/conversas/${encodeURIComponent(conversaAlvoId)}/anexos`, {
+          method: "POST",
+          body: fd,
+        });
+        if (resp.status === 401) {
+          exibirTelaLogin("Sessão expirada. Faça login novamente.");
+          return;
+        }
+        const dados = await resp.json().catch(() => ({}));
+        if (!resp.ok || !dados.anexo) {
+          const idxFalha = state.anexosPendentes.findIndex((a) => a.tempId === tempId);
+          if (idxFalha !== -1) state.anexosPendentes.splice(idxFalha, 1);
+          mostrarErroAnexo(dados.detail || `Não foi possível anexar "${nomeSeguro}" (HTTP ${resp.status}).`);
+          renderAnexosPendentes();
+          continue;
+        }
+        // Se o usuário já trocou de conversa ou removeu o chip durante o upload, descarta no servidor
+        const alvo = state.anexosPendentes.find((a) => a.tempId === tempId);
+        if (!alvo || state.conversaId !== conversaAlvoId) {
+          fetch(
+            `/api/conversas/${encodeURIComponent(conversaAlvoId)}/anexos/${encodeURIComponent(dados.anexo.id)}`,
+            { method: "DELETE" }
+          ).catch(() => {});
+          continue;
+        }
+        alvo.id = dados.anexo.id;
+        alvo.nome = dados.anexo.nome_original || nomeSeguro;
+        alvo.mime = dados.anexo.mime_type || alvo.mime;
+        alvo.categoria = dados.anexo.categoria || alvo.categoria;
+        alvo.tamanho = dados.anexo.tamanho_bytes || alvo.tamanho;
+        alvo.largura = dados.anexo.largura || null;
+        alvo.altura = dados.anexo.altura || null;
+        alvo.url = dados.anexo.url || "";
+        alvo.metadados = dados.anexo.metadados || {};
+        alvo.status = "pronto";
+        renderAnexosPendentes();
+      } catch (_) {
+        const idxErr = state.anexosPendentes.findIndex((a) => a.tempId === tempId);
+        if (idxErr !== -1) state.anexosPendentes.splice(idxErr, 1);
+        mostrarErroAnexo(`Falha de rede ao enviar "${nomeSeguro}".`);
+        renderAnexosPendentes();
+      }
+    }
   }
 
   /* ---------------------------------------------------------------------- */
@@ -707,6 +1085,7 @@
            </div>`
         : "";
 
+    const anexosHtml = msg.papel === "user" ? criarHtmlAnexosMensagem(msg.anexos) : "";
     card.innerHTML = `
       <div class="msg-header">
         <div class="msg-author"><span>${autor}</span>${chip}</div>
@@ -717,6 +1096,7 @@
         </div>
       </div>
       ${ferrHtml}
+      ${anexosHtml}
       <div class="md-body">${msg.papel === "user" ? `<p>${esc(msg.conteudo).replace(/\n/g, "<br />")}</p>` : renderMarkdown(msg.conteudo)}</div>
       ${footerHtml}
     `;
@@ -1029,15 +1409,38 @@
   }
 
   async function enviarPergunta(textoBruto) {
-    const pergunta = (textoBruto || "").trim();
-    if (!pergunta || state.streaming) return;
+    const textoDigitado = (textoBruto || "").trim();
+    const enviandoAnexos = state.anexosPendentes.some((a) => a.status === "enviando");
+    const anexosProntos = state.anexosPendentes.filter((a) => a.status === "pronto" && a.id);
+    if (state.streaming || enviandoAnexos) return;
+    if (!textoDigitado && !anexosProntos.length) return;
+
+    const pergunta =
+      textoDigitado ||
+      "Analise os anexos enviados e relacione com os dados operacionais do NOC quando aplicável.";
+    const anexosIds = anexosProntos.map((a) => a.id);
+    const anexosSnapshot = anexosProntos.map((a) => ({
+      id: a.id,
+      nome_original: a.nome,
+      mime_type: a.mime,
+      categoria: a.categoria,
+      tamanho_bytes: a.tamanho,
+      largura: a.largura,
+      altura: a.altura,
+      url: a.url,
+      previewDataUrl: a.previewDataUrl,
+      metadados: a.metadados || {},
+    }));
 
     fecharQuickPanel();
     el.emptyState.classList.add("hidden");
+    mostrarErroAnexo("");
 
     // Cria e exibe a conversa imediatamente no histórico lateral antes de iniciar o stream
     if (!state.conversaId) {
-      const tituloPrev = gerarTituloPreview(pergunta);
+      const tituloPrev = gerarTituloPreview(
+        textoDigitado || (anexosSnapshot[0] ? `Análise de ${anexosSnapshot[0].nome_original}` : pergunta)
+      );
       const respCria = await fetch("/api/conversas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1065,9 +1468,18 @@
 
     const conversaAlvoId = state.conversaId;
 
-    // Exibe mensagem do analista
+    // Consome os anexos pendentes da barra de entrada antes do envio
+    state.anexosPendentes = [];
+    renderAnexosPendentes();
+
+    // Exibe mensagem do analista (incluindo miniaturas/chips dos anexos)
     el.messagesContainer.appendChild(
-      criarCardMensagem({ papel: "user", conteudo: pergunta, criada_em: new Date().toISOString() })
+      criarCardMensagem({
+        papel: "user",
+        conteudo: pergunta,
+        anexos: anexosSnapshot,
+        criada_em: new Date().toISOString(),
+      })
     );
 
     const card = criarCardLiveAssistente(state.modelo, "Iniciando investigação...");
@@ -1078,6 +1490,7 @@
     state.viewerAbortCtrl = ctrl;
     state.streaming = true;
     el.btnEnviar.disabled = true;
+    if (el.btnAnexar) el.btnAnexar.disabled = true;
     el.btnCancelar.classList.remove("hidden");
     el.inputMensagem.value = "";
     ajustarAlturaTextarea();
@@ -1086,7 +1499,11 @@
       const resp = await fetch(`/api/conversas/${encodeURIComponent(conversaAlvoId)}/mensagens`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conteudo: pergunta, modelo: state.modelo }),
+        body: JSON.stringify({
+          conteudo: textoDigitado,
+          modelo: state.modelo,
+          anexo_ids: anexosIds,
+        }),
         signal: ctrl.signal,
       });
 
@@ -1112,8 +1529,8 @@
       }
       if (state.conversaId === conversaAlvoId) {
         state.streaming = false;
-        el.btnEnviar.disabled = false;
         el.btnCancelar.classList.add("hidden");
+        atualizarEstadoBotoesAnexo();
         scrollToBottom();
       }
       await carregarConversas(el.buscaConversas.value);
@@ -1237,6 +1654,103 @@
   el.formChat.addEventListener("submit", (e) => {
     e.preventDefault();
     enviarPergunta(el.inputMensagem.value);
+  });
+
+  // Upload por botão clipe, remoção de chip, Ctrl+V (prints/arquivos), Drag & Drop e Lightbox
+  if (el.btnAnexar && el.inputAnexos) {
+    el.btnAnexar.addEventListener("click", () => {
+      if (state.streaming) return;
+      el.inputAnexos.value = "";
+      el.inputAnexos.click();
+    });
+    el.inputAnexos.addEventListener("change", () => {
+      if (el.inputAnexos.files && el.inputAnexos.files.length) {
+        adicionarArquivosPendentes(el.inputAnexos.files);
+      }
+      el.inputAnexos.value = "";
+    });
+  }
+
+  if (el.composerAnexos) {
+    el.composerAnexos.addEventListener("click", (e) => {
+      const remBtn = e.target.closest("[data-remove-attach]");
+      if (remBtn) {
+        e.stopPropagation();
+        removerAnexoPendente(remBtn.dataset.removeAttach);
+        return;
+      }
+      const zoomEl = e.target.closest("[data-lightbox-url]");
+      if (zoomEl) {
+        abrirLightboxImagem(zoomEl.dataset.lightboxUrl, zoomEl.dataset.lightboxTitle);
+      }
+    });
+  }
+
+  if (el.messagesContainer) {
+    el.messagesContainer.addEventListener("click", (e) => {
+      const zoomBtn = e.target.closest("[data-lightbox-url]");
+      if (zoomBtn) {
+        abrirLightboxImagem(zoomBtn.dataset.lightboxUrl, zoomBtn.dataset.lightboxTitle);
+      }
+    });
+  }
+
+  if (el.btnFecharLightbox) {
+    el.btnFecharLightbox.addEventListener("click", fecharLightboxImagem);
+  }
+  if (el.anexoLightbox) {
+    el.anexoLightbox.addEventListener("click", (e) => {
+      if (e.target === el.anexoLightbox) fecharLightboxImagem();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") fecharLightboxImagem();
+  });
+
+  // Colar prints/arquivos diretamente no campo do chat (Ctrl+V)
+  el.inputMensagem.addEventListener("paste", (e) => {
+    const dt = e.clipboardData;
+    if (!dt || !dt.items) return;
+    const arquivosColados = [];
+    for (const item of dt.items) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) arquivosColados.push(f);
+      }
+    }
+    if (arquivosColados.length) {
+      e.preventDefault();
+      adicionarArquivosPendentes(arquivosColados);
+    }
+  });
+
+  // Arrastar e soltar arquivos sobre o composer ou área do chat
+  let dragDepth = 0;
+  const alvosDrop = [el.formChat, el.chatFeed].filter(Boolean);
+  alvosDrop.forEach((alvo) => {
+    alvo.addEventListener("dragenter", (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+      e.preventDefault();
+      dragDepth += 1;
+      el.formChat.classList.add("drag-over");
+    });
+    alvo.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    });
+    alvo.addEventListener("dragleave", (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) el.formChat.classList.remove("drag-over");
+    });
+    alvo.addEventListener("drop", (e) => {
+      if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+      e.preventDefault();
+      dragDepth = 0;
+      el.formChat.classList.remove("drag-over");
+      adicionarArquivosPendentes(e.dataTransfer.files);
+    });
   });
 
   el.btnCancelar.addEventListener("click", async () => {
