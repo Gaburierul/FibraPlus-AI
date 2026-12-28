@@ -8,8 +8,10 @@ e consumo de tokens em ``logs/painel_chat.sqlite3``.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,8 +25,99 @@ RAIZ = Path(__file__).resolve().parent.parent
 CAMINHO_DB_PADRAO = RAIZ / "logs" / "painel_chat.sqlite3"
 
 
+CATEGORIAS_CONVERSA_VALIDAS = frozenset({"", "backbone", "ftth", "cliente", "borda", "externo"})
+
+_REGRAS_AUTOCATEGORIA: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = (
+    (
+        "borda",
+        (
+            (r"\bbgp\b", 5),
+            (r"\bddos\b", 5),
+            (r"\bflow\b", 4),
+            (r"\brbl\b|\bblacklist\b", 5),
+            (r"\bix\.?br\b|\bix-?sp\b|\btransito\b", 4),
+            (r"\bedge\d*\b|\bborda\b|\brr0\d\b", 4),
+            (r"\basn\b|\bas\d{4,6}\b|\bprefixo[s]?\b|\bpeer[s]?\b|\brpki\b", 3),
+        ),
+    ),
+    (
+        "cliente",
+        (
+            (r"\bixc\b|\bradacct\b|\bradius\b|\bassinante\b", 5),
+            (r"\bcliente[s]?\b|\bcontrato\b|\bfatura\b|\bbloqueio\b", 4),
+            (r"\bpppoe\b|\bbras\b|\blogin\b", 3),
+            (r"\b(?:zteg|hwtc|fhtt|alcl)[0-9a-f]{4,}\b", 5),
+            (r"\bserial\b|\bgpon\s*sn\b|#\d{3,}\b|\bo\.?s\.?\b", 3),
+        ),
+    ),
+    (
+        "ftth",
+        (
+            (r"\bsmartolt\b|\bgpon\b|\bepon\b|\bftth\b", 5),
+            (r"\bolt\b|\bpon[s]?\b|\bonu[s]?\b|\bont[s]?\b", 4),
+            (r"\bcto[s]?\b|\bodb[s]?\b|\bsplitter\b|\bdying\s*gasp\b", 4),
+            (r"\blos\b|\bsinal\s*optico\b|\b1310\b|\b1490\b|\b-80\b|\b-90\b", 3),
+        ),
+    ),
+    (
+        "externo",
+        (
+            (r"\bdowndetector\b|\bsites?\s+externos?\b|\bservicos?\s+externos?\b", 5),
+            (r"\byoutube\b|\bwhatsapp\b|\binstagram\b|\bfacebook\b|\btiktok\b|\bnetflix\b|\bpix\b", 4),
+            (r"\bgoogle\b|\bcloudflare\b|\buol\b|\bglobo\b|\bunbound\b|\bdns\b|\bsonda[s]?\b", 3),
+        ),
+    ),
+    (
+        "backbone",
+        (
+            (r"\bbackbone\b|\bospf\b|\bmpls\b|\bcwdm\b|\bdwdm\b", 5),
+            (r"\bflapping\b|\boscilac", 4),
+            (r"\beth-?trunk\b|\bvlanif\b|\bx?gigabitethernet\b|\b100ge\b", 4),
+            (r"\bpe0\d\b|\bpop[s]?\b|\banel\b|\bqsfp\b|\bsfp\b|\bcrc\b|\bdescarte[s]?\b|\bsaturac", 3),
+            (r"\binfraestrutura\b|\binfra\b|\bzabbix\b|\bplantao\b|\bturno\b|\broteador\b|\bswitch\b", 2),
+        ),
+    ),
+)
+
+
+def _normalizar_sem_acento(texto: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", texto or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+
+
+def classificar_categoria_automatica(
+    texto: str,
+    anexos: list[dict[str, Any]] | None = None,
+) -> str:
+    """Infere automaticamente a categoria técnica mais provável da solicitação do chat."""
+    partes = [str(texto or "")]
+    for ax in anexos or []:
+        if isinstance(ax, dict):
+            partes.append(str(ax.get("nome_original") or ""))
+    alvo = _normalizar_sem_acento(" ".join(partes))
+    if not alvo.strip():
+        return ""
+
+    melhor_cat = ""
+    melhor_score = 0
+    for cat, regras in _REGRAS_AUTOCATEGORIA:
+        score = 0
+        for padrao, peso in regras:
+            if re.search(padrao, alvo):
+                score += peso
+        if score > melhor_score:
+            melhor_score = score
+            melhor_cat = cat
+    return melhor_cat if melhor_score >= 2 else ""
+
+
 def _agora_iso() -> str:
     return datetime.now(FUSO).isoformat(timespec="seconds")
+
+
+def normalizar_categoria_conversa(valor: str | None) -> str:
+    limpo = (valor or "").strip().lower()
+    return limpo if limpo in CATEGORIAS_CONVERSA_VALIDAS else ""
 
 
 class ChatStore:
@@ -67,10 +160,14 @@ class ChatStore:
                 )
                 """
             )
-            # Migração idempotente para bases criadas antes do controle de acesso por perfil.
+            # Migração idempotente para bases criadas antes do controle de acesso por perfil e pin/tags.
             colunas = {r["name"] for r in conn.execute("PRAGMA table_info(conversas)").fetchall()}
             if "dono" not in colunas:
                 conn.execute("ALTER TABLE conversas ADD COLUMN dono TEXT NOT NULL DEFAULT 'admin'")
+            if "fixada" not in colunas:
+                conn.execute("ALTER TABLE conversas ADD COLUMN fixada INTEGER NOT NULL DEFAULT 0")
+            if "categoria" not in colunas:
+                conn.execute("ALTER TABLE conversas ADD COLUMN categoria TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS mensagens (
@@ -128,15 +225,20 @@ class ChatStore:
         modelo: str = "gemini-4-hydrogen",
         *,
         dono: str = "admin",
+        categoria: str = "",
+        fixada: bool = False,
     ) -> dict[str, Any]:
         cid = uuid.uuid4().hex[:12]
         agora = _agora_iso()
         titulo_limpo = " ".join((titulo or "Nova verificação").split())[:100] or "Nova verificação"
         dono_limpo = (dono or "admin").strip() or "admin"
+        cat_limpa = normalizar_categoria_conversa(categoria)
+        fix_int = 1 if fixada else 0
         with self._lock, self._conectar() as conn:
             conn.execute(
-                "INSERT INTO conversas (id, titulo, modelo, dono, criada_em, atualizada_em) VALUES (?, ?, ?, ?, ?, ?)",
-                (cid, titulo_limpo, modelo, dono_limpo, agora, agora),
+                "INSERT INTO conversas (id, titulo, modelo, dono, fixada, categoria, criada_em, atualizada_em) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, titulo_limpo, modelo, dono_limpo, fix_int, cat_limpa, agora, agora),
             )
             conn.commit()
         return {
@@ -144,6 +246,8 @@ class ChatStore:
             "titulo": titulo_limpo,
             "modelo": modelo,
             "dono": dono_limpo,
+            "fixada": bool(fix_int),
+            "categoria": cat_limpa,
             "criada_em": agora,
             "atualizada_em": agora,
             "total_mensagens": 0,
@@ -155,39 +259,54 @@ class ChatStore:
         limite: int = 60,
         *,
         dono: str | None = None,
+        categoria: str = "",
+        somente_fixadas: bool = False,
     ) -> list[dict[str, Any]]:
         termo = (busca or "").strip().lower()
         lim = max(1, min(limite, 200))
         filtro_dono = (dono or "").strip() if dono is not None else ""
+        filtro_cat = normalizar_categoria_conversa(categoria)
         conds: list[str] = []
         params: list[Any] = []
         if filtro_dono:
             conds.append("c.dono = ?")
             params.append(filtro_dono)
+        if filtro_cat:
+            conds.append("c.categoria = ?")
+            params.append(filtro_cat)
+        if somente_fixadas:
+            conds.append("c.fixada = 1")
         if termo:
             like = f"%{termo}%"
             conds.append(
-                "(LOWER(c.titulo) LIKE ? OR EXISTS ("
+                "(LOWER(c.titulo) LIKE ? OR LOWER(c.categoria) LIKE ? OR EXISTS ("
                 "SELECT 1 FROM mensagens m2 WHERE m2.conversa_id = c.id AND LOWER(m2.conteudo) LIKE ?))"
             )
-            params.extend([like, like])
+            params.extend([like, like, like])
         where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
         params.append(lim)
         with self._lock, self._conectar() as conn:
             rows = conn.execute(
                 f"""
-                SELECT c.id, c.titulo, c.modelo, c.dono, c.criada_em, c.atualizada_em,
+                SELECT c.id, c.titulo, c.modelo, c.dono, c.fixada, c.categoria,
+                       c.criada_em, c.atualizada_em,
                        COUNT(m.id) AS total_mensagens
                 FROM conversas c
                 LEFT JOIN mensagens m ON m.conversa_id = c.id
                 {where_sql}
                 GROUP BY c.id
-                ORDER BY c.atualizada_em DESC
+                ORDER BY c.fixada DESC, c.atualizada_em DESC
                 LIMIT ?
                 """,
                 params,
             ).fetchall()
-        return [dict(r) for r in rows]
+        saida = []
+        for r in rows:
+            item = dict(r)
+            item["fixada"] = bool(item.get("fixada"))
+            item["categoria"] = str(item.get("categoria") or "")
+            saida.append(item)
+        return saida
 
     @staticmethod
     def _serializar_anexo(row: sqlite3.Row, *, incluir_interno: bool = False) -> dict[str, Any]:
@@ -220,7 +339,8 @@ class ChatStore:
     def obter_conversa(self, conversa_id: str) -> dict[str, Any] | None:
         with self._lock, self._conectar() as conn:
             row = conn.execute(
-                "SELECT id, titulo, modelo, dono, criada_em, atualizada_em FROM conversas WHERE id = ?",
+                "SELECT id, titulo, modelo, dono, fixada, categoria, criada_em, atualizada_em "
+                "FROM conversas WHERE id = ?",
                 (conversa_id,),
             ).fetchone()
             if row is None:
@@ -276,6 +396,8 @@ class ChatStore:
             })
 
         dados = dict(row)
+        dados["fixada"] = bool(dados.get("fixada"))
+        dados["categoria"] = str(dados.get("categoria") or "")
         dados["mensagens"] = mensagens
         return dados
 
@@ -285,21 +407,33 @@ class ChatStore:
         *,
         titulo: str | None = None,
         modelo: str | None = None,
+        fixada: bool | None = None,
+        categoria: str | None = None,
     ) -> bool:
         campos: list[str] = []
         valores: list[Any] = []
+        tocar_timestamp = False
         if titulo is not None:
             limpo = " ".join(titulo.split())[:100]
             if limpo:
                 campos.append("titulo = ?")
                 valores.append(limpo)
+                tocar_timestamp = True
         if modelo is not None:
             campos.append("modelo = ?")
             valores.append(modelo)
+            tocar_timestamp = True
+        if fixada is not None:
+            campos.append("fixada = ?")
+            valores.append(1 if fixada else 0)
+        if categoria is not None:
+            campos.append("categoria = ?")
+            valores.append(normalizar_categoria_conversa(categoria))
         if not campos:
             return False
-        campos.append("atualizada_em = ?")
-        valores.append(_agora_iso())
+        if tocar_timestamp:
+            campos.append("atualizada_em = ?")
+            valores.append(_agora_iso())
         valores.append(conversa_id)
         with self._lock, self._conectar() as conn:
             cur = conn.execute(
@@ -308,6 +442,125 @@ class ChatStore:
             )
             conn.commit()
             return cur.rowcount > 0
+
+    def preparar_regeneracao_ultimo_turno(
+        self,
+        conversa_id: str,
+        *,
+        novo_conteudo: str | None = None,
+        modelo: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Remove respostas posteriores à última pergunta do usuário e opcionalmente edita o texto dela.
+
+        Preserva eventuais anexos já vinculados àquela última mensagem do usuário e retorna
+        o histórico anterior + pergunta + anexos internos prontos para reexecução.
+        """
+        agora = _agora_iso()
+        with self._lock, self._conectar() as conn:
+            msgs = conn.execute(
+                """
+                SELECT id, papel, conteudo, modelo, ferramentas_json, tokens_json, criada_em
+                FROM mensagens
+                WHERE conversa_id = ?
+                ORDER BY id ASC
+                """,
+                (conversa_id,),
+            ).fetchall()
+            idx_ult_user = -1
+            for idx, m in enumerate(msgs):
+                if m["papel"] == "user":
+                    idx_ult_user = idx
+            if idx_ult_user == -1:
+                return None
+
+            ult_user = msgs[idx_ult_user]
+            ult_user_id = int(ult_user["id"])
+            pergunta_final = (
+                novo_conteudo.strip()
+                if (novo_conteudo is not None and novo_conteudo.strip())
+                else str(ult_user["conteudo"] or "").strip()
+            )
+            if not pergunta_final:
+                return None
+
+            # Apaga mensagens posteriores (respostas antigas do assistente do último turno)
+            conn.execute(
+                "DELETE FROM mensagens WHERE conversa_id = ? AND id > ?",
+                (conversa_id, ult_user_id),
+            )
+            if novo_conteudo is not None and novo_conteudo.strip():
+                conn.execute(
+                    "UPDATE mensagens SET conteudo = ?, modelo = COALESCE(NULLIF(?, ''), modelo) WHERE id = ?",
+                    (pergunta_final, modelo or "", ult_user_id),
+                )
+            elif modelo:
+                conn.execute(
+                    "UPDATE mensagens SET modelo = ? WHERE id = ?",
+                    (modelo, ult_user_id),
+                )
+
+            if modelo:
+                conn.execute(
+                    "UPDATE conversas SET atualizada_em = ?, modelo = ? WHERE id = ?",
+                    (agora, modelo, conversa_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE conversas SET atualizada_em = ? WHERE id = ?",
+                    (agora, conversa_id),
+                )
+
+            anexos_rows = conn.execute(
+                """
+                SELECT id, conversa_id, mensagem_id, dono, nome_original, mime_type, categoria,
+                       tamanho_bytes, largura, altura, caminho_relativo, texto_extraido,
+                       metadados_json, criada_em
+                FROM anexos
+                WHERE conversa_id = ? AND mensagem_id IS NOT NULL
+                ORDER BY criada_em ASC, id ASC
+                """,
+                (conversa_id,),
+            ).fetchall()
+            conn.commit()
+
+        anexos_por_msg_pub: dict[int, list[dict[str, Any]]] = {}
+        anexos_ult_interno: list[dict[str, Any]] = []
+        for ar in anexos_rows:
+            mid = int(ar["mensagem_id"])
+            if mid == ult_user_id:
+                anexos_ult_interno.append(self._serializar_anexo(ar, incluir_interno=True))
+            elif mid < ult_user_id:
+                anexos_por_msg_pub.setdefault(mid, []).append(
+                    self._serializar_anexo(ar, incluir_interno=False)
+                )
+
+        historico_anterior: list[dict[str, Any]] = []
+        for m in msgs[:idx_ult_user]:
+            try:
+                ferramentas = json.loads(m["ferramentas_json"] or "[]")
+            except ValueError:
+                ferramentas = []
+            try:
+                tokens = json.loads(m["tokens_json"] or "{}")
+            except ValueError:
+                tokens = {}
+            historico_anterior.append({
+                "id": m["id"],
+                "papel": m["papel"],
+                "conteudo": m["conteudo"],
+                "modelo": m["modelo"],
+                "ferramentas": ferramentas,
+                "tokens": tokens,
+                "anexos": anexos_por_msg_pub.get(int(m["id"]), []),
+                "criada_em": m["criada_em"],
+            })
+
+        return {
+            "mensagem_user_id": ult_user_id,
+            "pergunta": pergunta_final,
+            "historico_anterior": historico_anterior,
+            "anexos_atuais": anexos_ult_interno,
+        }
 
     def excluir_conversa(self, conversa_id: str) -> bool:
         with self._lock, self._conectar() as conn:

@@ -84,7 +84,7 @@ from noc.chat_jobs import (  # noqa: E402
     GerenciadorExecucoesChat,
     LimiteExecucoesError,
 )
-from noc.chat_store import ChatStore  # noqa: E402
+from noc.chat_store import ChatStore, classificar_categoria_automatica  # noqa: E402
 from noc.consulta import FUSO  # noqa: E402
 from noc.custos import calcular_custo_tokens, resumo_consumo  # noqa: E402
 from noc.ferramentas_noc import executar_ferramenta, obter_resumo_smartolt_para_host  # noqa: E402
@@ -228,17 +228,25 @@ class AtualizarUsuarioReq(BaseModel):
 class NovaConversaReq(BaseModel):
     titulo: str = Field(default="Nova verificação", max_length=100)
     modelo: str | None = Field(default=None, max_length=120)
+    categoria: str = Field(default="", max_length=32)
 
 
 class AtualizarConversaReq(BaseModel):
     titulo: str | None = Field(default=None, max_length=100)
     modelo: str | None = Field(default=None, max_length=120)
+    fixada: bool | None = None
+    categoria: str | None = Field(default=None, max_length=32)
 
 
 class NovaMensagemReq(BaseModel):
     conteudo: str = Field(default="", max_length=32000)
     modelo: str | None = Field(default=None, max_length=120)
     anexo_ids: list[str] = Field(default_factory=list, max_length=MAX_ANEXOS_POR_MENSAGEM)
+
+
+class RegenerarMensagemReq(BaseModel):
+    conteudo: str | None = Field(default=None, max_length=32000)
+    modelo: str | None = Field(default=None, max_length=120)
 
 
 class GerarRelatorioReq(BaseModel):
@@ -583,11 +591,18 @@ async def obter_config(sessao: SessaoUsuario = DEP_AUTENTICADO) -> dict[str, Any
 @app.get("/api/conversas")
 async def listar_conversas(
     busca: str = Query(default="", max_length=120),
+    categoria: str = Query(default="", max_length=32),
+    somente_fixadas: bool = Query(default=False),
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ) -> dict[str, Any]:
     filtro_dono = None if sessao.eh_admin else sessao.usuario
     em_andamento = chat_jobs.listar_ids_em_andamento()
-    conversas = store.listar_conversas(busca=busca, dono=filtro_dono)
+    conversas = store.listar_conversas(
+        busca=busca,
+        dono=filtro_dono,
+        categoria=categoria,
+        somente_fixadas=somente_fixadas,
+    )
     for c in conversas:
         c["em_andamento"] = c.get("id") in em_andamento
     return {"conversas": conversas}
@@ -599,7 +614,12 @@ async def criar_conversa(
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ) -> dict[str, Any]:
     model_id, _ = _resolver_modelo_com_rbac(req.modelo, sessao)
-    return store.criar_conversa(titulo=req.titulo, modelo=model_id, dono=sessao.usuario)
+    return store.criar_conversa(
+        titulo=req.titulo,
+        modelo=model_id,
+        dono=sessao.usuario,
+        categoria=req.categoria,
+    )
 
 
 @app.get("/api/conversas/{conversa_id}")
@@ -626,11 +646,63 @@ async def atualizar_conversa(
 ) -> dict[str, Any]:
     _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
     modelo_validado = _resolver_modelo_com_rbac(req.modelo, sessao)[0] if req.modelo else None
-    atualizou = store.atualizar_conversa(conversa_id, titulo=req.titulo, modelo=modelo_validado)
+    atualizou = store.atualizar_conversa(
+        conversa_id,
+        titulo=req.titulo,
+        modelo=modelo_validado,
+        fixada=req.fixada,
+        categoria=req.categoria,
+    )
     if not atualizou:
         raise HTTPException(status_code=404, detail="Conversa não encontrada.")
     conv = store.obter_conversa(conversa_id)
     return conv or {"id": conversa_id}
+
+
+@app.get("/api/conversas/{conversa_id}/imprimir", response_class=HTMLResponse)
+async def imprimir_conversa_pdf(
+    conversa_id: str,
+    auto_print: bool = Query(default=False),
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> HTMLResponse:
+    """Renderiza a investigação em HTML A4 limpo para impressão ou salvamento em PDF."""
+    conv = _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
+    linhas = [
+        f"# {conv.get('titulo') or 'Verificação NOC'}",
+        "",
+        f"- **ID da conversa:** `{conv.get('id')}`",
+        f"- **Categoria:** {conv.get('categoria') or 'Geral'}",
+        f"- **Criada em:** {conv.get('criada_em') or '-'}",
+        "",
+        "---",
+        "",
+    ]
+    for m in conv.get("mensagens") or []:
+        autor = "Analista NOC" if m.get("papel") == "user" else f"Verificação NOC ({m.get('modelo') or 'IA'})"
+        linhas.append(f"## {autor} — {m.get('criada_em') or ''}")
+        linhas.append("")
+        anexos = m.get("anexos") or []
+        if anexos:
+            desc = ", ".join(
+                f"`{a.get('nome_original') or 'anexo'}` ({a.get('categoria') or 'arquivo'})"
+                for a in anexos
+            )
+            linhas.append(f"> **Anexos:** {desc}")
+            linhas.append("")
+        linhas.append(str(m.get("conteudo") or "").strip())
+        linhas.append("")
+        linhas.append("---")
+        linhas.append("")
+
+    html_doc = renderizar_html_impressao(
+        {
+            "titulo": conv.get("titulo") or "Verificação NOC",
+            "arquivo": f"conversa_{conv.get('id')}.pdf",
+            "conteudo_md": "\n".join(linhas),
+        },
+        auto_print=auto_print,
+    )
+    return HTMLResponse(content=html_doc, headers={"Cache-Control": "private, no-store"})
 
 
 @app.delete("/api/conversas/{conversa_id}")
@@ -894,12 +966,23 @@ async def enviar_mensagem_chat(
         elif anexos_validos:
             novo_titulo = _gerar_titulo_automatico(f"Análise de {anexos_validos[0].get('nome_original', 'anexo')}")
 
+    nova_categoria: str | None = None
+    if not (conv.get("categoria") or "").strip():
+        inferida = classificar_categoria_automatica(req.conteudo.strip() or pergunta, anexos_validos)
+        if inferida:
+            nova_categoria = inferida
+
     def _persistir_pergunta_inicial() -> None:
         msg_salva = store.salvar_mensagem(conversa_id, "user", pergunta, modelo=model_id)
         if anexo_ids_unicos and msg_salva.get("id") is not None:
             store.vincular_anexos_mensagem(conversa_id, int(msg_salva["id"]), anexo_ids_unicos)
-        if novo_titulo:
-            store.atualizar_conversa(conversa_id, titulo=novo_titulo, modelo=model_id)
+        if novo_titulo or nova_categoria:
+            store.atualizar_conversa(
+                conversa_id,
+                titulo=novo_titulo,
+                modelo=model_id,
+                categoria=nova_categoria,
+            )
 
     loop = asyncio.get_running_loop()
     try:
@@ -930,6 +1013,8 @@ async def enviar_mensagem_chat(
         try:
             if novo_titulo:
                 yield f"data: {json.dumps({'tipo': 'titulo', 'titulo': novo_titulo}, ensure_ascii=False)}\n\n"
+            if nova_categoria:
+                yield f"data: {json.dumps({'tipo': 'categoria', 'categoria': nova_categoria}, ensure_ascii=False)}\n\n"
             while True:
                 item = await fila.get()
                 if item is None:
@@ -981,6 +1066,108 @@ async def reconectar_stream_chat(
 
     return StreamingResponse(
         _stream_reattach(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/conversas/{conversa_id}/regenerar")
+async def regenerar_ultima_mensagem_chat(
+    conversa_id: str,
+    req: RegenerarMensagemReq,
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+):
+    """Edita (opcionalmente) a última pergunta do usuário e regenera a resposta mantendo anexos."""
+    conv = _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
+    if req.conteudo is not None and not req.conteudo.strip():
+        raise HTTPException(status_code=400, detail="O novo texto da mensagem não pode estar vazio.")
+
+    modelo_escolhido = req.modelo if req.modelo is not None else (
+        None if (not sessao.eh_admin and eh_modelo_pago(conv.get("modelo"))) else conv.get("modelo")
+    )
+    model_id, _ = _resolver_modelo_com_rbac(modelo_escolhido, sessao)
+
+    snap_ativo = chat_jobs.obter_snapshot(conversa_id)
+    if snap_ativo and snap_ativo.get("status") == "executando":
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma investigação em andamento nesta conversa. Interrompa-a antes de regenerar.",
+        )
+
+    preparado = store.preparar_regeneracao_ultimo_turno(
+        conversa_id,
+        novo_conteudo=req.conteudo,
+        modelo=model_id,
+    )
+    if preparado is None:
+        raise HTTPException(status_code=400, detail="Não há pergunta anterior do analista para regenerar.")
+
+    pergunta = str(preparado["pergunta"])
+    historico_anterior = list(preparado["historico_anterior"])
+    anexos_atuais = list(preparado["anexos_atuais"])
+    for ax in anexos_atuais:
+        ax["base_dir"] = str(PASTA_ANEXOS)
+
+    novo_titulo: str | None = None
+    nova_categoria: str | None = None
+    if not historico_anterior and req.conteudo is not None and req.conteudo.strip():
+        novo_titulo = _gerar_titulo_automatico(pergunta)
+        if not (conv.get("categoria") or "").strip():
+            inferida = classificar_categoria_automatica(pergunta, anexos_atuais)
+            if inferida:
+                nova_categoria = inferida
+        store.atualizar_conversa(
+            conversa_id,
+            titulo=novo_titulo,
+            modelo=model_id,
+            categoria=nova_categoria,
+        )
+
+    loop = asyncio.get_running_loop()
+    try:
+        _, fila = chat_jobs.iniciar_e_assinar(
+            conversa_id=conversa_id,
+            model_id=model_id,
+            novo_titulo=novo_titulo,
+            dono=sessao.usuario,
+            loop=loop,
+            gerador_fn=lambda cancel_ev: _chamar_investigador(
+                pergunta,
+                historico_anterior=historico_anterior,
+                model_id=model_id,
+                papel=sessao.papel,
+                cancel_event=cancel_ev,
+                anexos_atuais=anexos_atuais,
+            ),
+            store=store,
+            logger=log_painel,
+        )
+    except ExecucaoJaAtivaError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except LimiteExecucoesError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from None
+
+    async def _stream_sse():
+        try:
+            if novo_titulo:
+                yield f"data: {json.dumps({'tipo': 'titulo', 'titulo': novo_titulo}, ensure_ascii=False)}\n\n"
+            if nova_categoria:
+                yield f"data: {json.dumps({'tipo': 'categoria', 'categoria': nova_categoria}, ensure_ascii=False)}\n\n"
+            while True:
+                item = await fila.get()
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            chat_jobs.desassinar(conversa_id, fila)
+
+    return StreamingResponse(
+        _stream_sse(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

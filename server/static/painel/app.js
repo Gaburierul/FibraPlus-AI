@@ -12,6 +12,10 @@
     bgPollTimer: null,
     quickMode: null,
     quickPromptContext: "",
+    filtroCategoria: "",
+    slashAberto: false,
+    slashItens: [],
+    slashIndice: 0,
     anexosConfig: {
       habilitado: true,
       max_por_mensagem: 3,
@@ -64,6 +68,10 @@
     btnMenuMobile: document.getElementById("btn-menu-mobile"),
     btnNovaConversa: document.getElementById("btn-nova-conversa"),
     btnExportarMd: document.getElementById("btn-exportar-md"),
+    btnImprimirPdf: document.getElementById("btn-imprimir-pdf"),
+    selectCategoriaConv: document.getElementById("select-categoria-conv"),
+    filtroCategoriaConv: document.getElementById("filtro-categoria-conv"),
+    slashMenu: document.getElementById("slash-menu"),
     btnTema: document.getElementById("btn-tema"),
     btnPaleta: document.getElementById("btn-paleta"),
     paletteMenu: document.getElementById("palette-menu"),
@@ -103,8 +111,18 @@
   };
 
 
-  const { esc, nomeModeloCurto, fmtBrl, fmtDataCurta, fmtBytes, slugArquivo, renderMarkdown } =
-    window.NocPainel.utils;
+  const {
+    esc,
+    nomeModeloCurto,
+    fmtBrl,
+    fmtDataCurta,
+    fmtBytes,
+    slugArquivo,
+    rotuloCategoria,
+    extrairTabelaCsv,
+    gerarResumoOs,
+    renderMarkdown,
+  } = window.NocPainel.utils;
   const { carregarRelatoriosPlantao } = window.NocPainel.createPlantao({
     el,
     esc,
@@ -148,6 +166,12 @@
       abrirFeedAlertas,
       fecharFeedAlertas,
       abrirGestaoUsuarios,
+      investigarNoChat: (promptTexto) => {
+        if (!promptTexto) return;
+        fecharQuickPanel();
+        novaVerificacao();
+        enviarPergunta(promptTexto);
+      },
     });
   abrirQuickPanelRef = abrirQuickPanel;
 
@@ -495,7 +519,14 @@
   }
 
   async function carregarConversas(busca = "") {
-    const url = busca ? `/api/conversas?busca=${encodeURIComponent(busca)}` : "/api/conversas";
+    const qs = new URLSearchParams();
+    if (busca && busca.trim()) qs.set("busca", busca.trim());
+    if (state.filtroCategoria === "__pin__") {
+      qs.set("somente_fixadas", "true");
+    } else if (state.filtroCategoria) {
+      qs.set("categoria", state.filtroCategoria);
+    }
+    const url = qs.toString() ? `/api/conversas?${qs.toString()}` : "/api/conversas";
     const resp = await fetch(url);
     if (resp.status === 401) {
       exibirTelaLogin("Sessão expirada. Faça login novamente.");
@@ -507,6 +538,44 @@
     el.historyCount.textContent = String(state.conversas.length);
     renderListaConversas();
     atualizarEstadoPollBackground();
+  }
+
+  async function alternarFixarConversa(conversaId) {
+    const alvo = (state.conversas || []).find((c) => c.id === conversaId);
+    const proximo = !(alvo && alvo.fixada);
+    const resp = await fetch(`/api/conversas/${encodeURIComponent(conversaId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fixada: proximo }),
+    });
+    if (!resp.ok) return;
+    await carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+  }
+
+  async function atualizarCategoriaConversaAtiva(categoria) {
+    if (!state.conversaId) return;
+    const catLimpa = String(categoria || "").trim().toLowerCase();
+    const alvoLocal = (state.conversas || []).find((c) => c.id === state.conversaId);
+    if (alvoLocal) alvoLocal.categoria = catLimpa;
+    renderListaConversas();
+    const resp = await fetch(`/api/conversas/${encodeURIComponent(state.conversaId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ categoria: catLimpa }),
+    });
+    if (!resp.ok) return;
+    await carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+  }
+
+  function aplicarCategoriaLocal(conversaId, categoria) {
+    const catLimpa = String(categoria || "").trim().toLowerCase();
+    const item = (state.conversas || []).find((c) => c.id === conversaId);
+    if (item) item.categoria = catLimpa;
+    if (state.conversaId === conversaId && el.selectCategoriaConv) {
+      el.selectCategoriaConv.value = catLimpa;
+      el.selectCategoriaConv.classList.remove("hidden");
+    }
+    renderListaConversas();
   }
 
   async function restaurarConversaInicial() {
@@ -522,26 +591,37 @@
   function renderListaConversas() {
     if (!state.conversas.length) {
       el.listaConversas.innerHTML =
-        `<li style="padding:10px 6px;font-size:12px;color:var(--text-muted);">Nenhuma verificação salva ainda.</li>`;
+        `<li style="padding:10px 6px;font-size:12px;color:var(--text-muted);">Nenhuma verificação para este filtro.</li>`;
       return;
     }
     el.listaConversas.innerHTML = state.conversas
-      .map(
-        (c) => `
-      <li class="conv-item ${c.id === state.conversaId ? "active" : ""} ${c.em_andamento ? "running" : ""}" data-id="${esc(c.id)}">
+      .map((c) => {
+        const catRotulo = rotuloCategoria(c.categoria);
+        const catBadge = catRotulo ? `<span class="conv-cat-badge">${esc(catRotulo)}</span>` : "";
+        const fixada = Boolean(c.fixada);
+        return `
+      <li class="conv-item ${c.id === state.conversaId ? "active" : ""} ${c.em_andamento ? "running" : ""} ${fixada ? "pinned" : ""}" data-id="${esc(c.id)}">
         <div class="conv-info">
           <span class="conv-title" title="${esc(c.titulo)}">${esc(c.titulo)}</span>
           <span class="conv-meta">
+            ${catBadge}
             ${c.em_andamento ? `<span class="conv-running-pill"><span class="conv-running-dot"></span>Processando</span>` : `<span>${esc(nomeModeloCurto(c.modelo))}</span><span>·</span><span>${esc(fmtDataCurta(c.atualizada_em))}</span>`}
           </span>
         </div>
-        <button class="conv-del" data-del="${esc(c.id)}" type="button" title="Excluir conversa" aria-label="Excluir conversa">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-      </li>`
-      )
+        <div class="conv-actions">
+          <button class="conv-pin ${fixada ? "pinned" : ""}" data-pin="${esc(c.id)}" type="button" title="${fixada ? "Desafixar conversa" : "Fixar conversa no topo"}" aria-label="${fixada ? "Desafixar conversa" : "Fixar conversa"}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="${fixada ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2">
+              <path d="M12 17v5M9 3h6l1 7 3 2v2H5v-2l3-2 1-7z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button class="conv-del" data-del="${esc(c.id)}" type="button" title="Excluir conversa" aria-label="Excluir conversa">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </li>`;
+      })
       .join("");
   }
 
@@ -562,6 +642,10 @@
     state.conversaId = conv.id;
     salvarConversaAtivaStorage(conv.id);
     el.tituloAtivo.textContent = conv.titulo || "Verificação NOC";
+    if (el.selectCategoriaConv) {
+      el.selectCategoriaConv.value = conv.categoria || "";
+      el.selectCategoriaConv.classList.remove("hidden");
+    }
     if (conv.modelo) definirModelo(conv.modelo);
     renderMensagens(conv.mensagens || []);
     fecharQuickPanel();
@@ -587,9 +671,19 @@
   }
 
   function atualizarBotaoExportar() {
-    if (!el.btnExportarMd) return;
     const temMsgs = Boolean(state.conversaId && el.messagesContainer.children.length > 0);
-    el.btnExportarMd.classList.toggle("hidden", !temMsgs);
+    if (el.btnExportarMd) el.btnExportarMd.classList.toggle("hidden", !temMsgs);
+    if (el.btnImprimirPdf) el.btnImprimirPdf.classList.toggle("hidden", !temMsgs);
+    if (el.selectCategoriaConv) el.selectCategoriaConv.classList.toggle("hidden", !state.conversaId);
+  }
+
+  function imprimirConversaPdf() {
+    if (!state.conversaId) return;
+    window.open(
+      `/api/conversas/${encodeURIComponent(state.conversaId)}/imprimir?auto_print=1`,
+      "_blank",
+      "noopener,noreferrer"
+    );
   }
 
   async function exportarConversaMarkdown() {
@@ -665,6 +759,10 @@
     if (el.btnAnexar) el.btnAnexar.disabled = false;
     el.btnCancelar.classList.add("hidden");
     el.tituloAtivo.textContent = "Nova verificação";
+    if (el.selectCategoriaConv) {
+      el.selectCategoriaConv.value = "";
+      el.selectCategoriaConv.classList.add("hidden");
+    }
     el.messagesContainer.innerHTML = "";
     el.emptyState.classList.remove("hidden");
     renderListaConversas();
@@ -1052,7 +1150,7 @@
       </details>`;
   }
 
-  function criarCardMensagem(msg) {
+  function criarCardMensagem(msg, { ehUltimaUser = false, ehUltimaAssistant = false } = {}) {
     const card = document.createElement("article");
     card.className = `msg-card ${msg.papel === "user" ? "user" : "assistant"}`;
     const autor = msg.papel === "user" ? "Analista NOC" : "Verificação NOC";
@@ -1063,6 +1161,15 @@
     const ehHydrogen = podeNeon && msg.papel === "assistant" && !(msg.modelo || "").includes("neon");
     const deepBtn = ehHydrogen
       ? `<button class="btn-copy-md btn-deep-neon" type="button" title="Reanalisar e aprofundar com Gemini 4 Neon">Aprofundar com Neon</button>`
+      : "";
+    const editUserBtn = ehUltimaUser
+      ? `<button class="btn-copy-md btn-edit-last" type="button" title="Editar esta pergunta e reexecutar">Editar</button>`
+      : "";
+    const regenBtn = ehUltimaAssistant
+      ? `<button class="btn-copy-md btn-regen-last" type="button" title="Regenerar esta resposta com o modelo ativo">Regenerar</button>`
+      : "";
+    const osBtn = msg.papel === "assistant"
+      ? `<button class="btn-copy-md btn-copy-os" type="button" title="Copiar resumo técnico limpo pronto para O.S. / WhatsApp de campo">Resumo O.S.</button>`
       : "";
     const copyBtn = msg.papel === "assistant"
       ? `<button class="btn-copy-md btn-copy-only" type="button">Copiar</button>`
@@ -1091,7 +1198,10 @@
         <div class="msg-author"><span>${autor}</span>${chip}</div>
         <div class="msg-actions">
           <span>${esc(fmtDataCurta(msg.criada_em))}</span>
+          ${editUserBtn}
+          ${regenBtn}
           ${deepBtn}
+          ${osBtn}
           ${copyBtn}
         </div>
       </div>
@@ -1101,9 +1211,27 @@
       ${footerHtml}
     `;
 
+    const btnEdit = card.querySelector(".btn-edit-last");
+    if (btnEdit) {
+      btnEdit.addEventListener("click", () => abrirEditorUltimaPergunta(card, msg.conteudo || ""));
+    }
+    const btnRegen = card.querySelector(".btn-regen-last");
+    if (btnRegen) {
+      btnRegen.addEventListener("click", () => regenerarUltimaResposta(null));
+    }
     const btnDeep = card.querySelector(".btn-deep-neon");
     if (btnDeep) {
       btnDeep.addEventListener("click", aprofundarComNeon);
+    }
+    const btnOs = card.querySelector(".btn-copy-os");
+    if (btnOs) {
+      btnOs.addEventListener("click", () => {
+        const resumo = gerarResumoOs(msg.conteudo || "");
+        navigator.clipboard.writeText(resumo).then(() => {
+          btnOs.textContent = "Resumo copiado";
+          setTimeout(() => (btnOs.textContent = "Resumo O.S."), 1600);
+        });
+      });
     }
     const btnCopy = card.querySelector(".btn-copy-only");
     if (btnCopy) {
@@ -1125,9 +1253,245 @@
       return;
     }
     el.emptyState.classList.add("hidden");
-    mensagens.forEach((m) => el.messagesContainer.appendChild(criarCardMensagem(m)));
+    let idxUltUser = -1;
+    let idxUltAsst = -1;
+    mensagens.forEach((m, i) => {
+      if (m.papel === "user") idxUltUser = i;
+      if (m.papel === "assistant") idxUltAsst = i;
+    });
+    mensagens.forEach((m, i) =>
+      el.messagesContainer.appendChild(
+        criarCardMensagem(m, {
+          ehUltimaUser: i === idxUltUser,
+          ehUltimaAssistant: i === idxUltAsst && i > idxUltUser,
+        })
+      )
+    );
     atualizarBotaoExportar();
     scrollToBottom();
+  }
+
+  function abrirEditorUltimaPergunta(card, textoOriginal) {
+    if (state.streaming || !state.conversaId) return;
+    const mdBody = card.querySelector(".md-body");
+    if (!mdBody || mdBody.querySelector(".inline-edit-box")) return;
+    mdBody.innerHTML = `
+      <div class="inline-edit-box">
+        <textarea class="inline-edit-input"></textarea>
+        <div class="inline-edit-actions">
+          <button class="btn-secondary btn-sm btn-edit-cancel" type="button">Cancelar</button>
+          <button class="btn-primary btn-sm btn-edit-save" type="button">Salvar e reenviar</button>
+        </div>
+      </div>`;
+    const ta = mdBody.querySelector(".inline-edit-input");
+    ta.value = textoOriginal;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    mdBody.querySelector(".btn-edit-cancel").onclick = () => {
+      mdBody.innerHTML = `<p>${esc(textoOriginal).replace(/\n/g, "<br />")}</p>`;
+    };
+    mdBody.querySelector(".btn-edit-save").onclick = () => {
+      const novo = ta.value.trim();
+      if (!novo) return;
+      regenerarUltimaResposta(novo);
+    };
+  }
+
+  async function regenerarUltimaResposta(novoTexto) {
+    if (state.streaming || !state.conversaId) return;
+    const conversaAlvoId = state.conversaId;
+
+    // Remove visualmente a última resposta do assistente e atualiza texto da última pergunta se editado
+    const cards = Array.from(el.messagesContainer.children);
+    let ultUserCard = null;
+    for (let i = cards.length - 1; i >= 0; i--) {
+      if (cards[i].classList.contains("user")) {
+        ultUserCard = cards[i];
+        for (let j = cards.length - 1; j > i; j--) {
+          cards[j].remove();
+        }
+        break;
+      }
+    }
+    if (ultUserCard && novoTexto) {
+      const body = ultUserCard.querySelector(".md-body");
+      if (body) body.innerHTML = `<p>${esc(novoTexto).replace(/\n/g, "<br />")}</p>`;
+    }
+
+    marcarConversaEmAndamentoLocal(conversaAlvoId, true);
+    const card = criarCardLiveAssistente(state.modelo, "Regenerando investigação...");
+    el.messagesContainer.appendChild(card);
+    scrollToBottom();
+
+    const ctrl = new AbortController();
+    state.viewerAbortCtrl = ctrl;
+    state.streaming = true;
+    el.btnEnviar.disabled = true;
+    if (el.btnAnexar) el.btnAnexar.disabled = true;
+    el.btnCancelar.classList.remove("hidden");
+
+    try {
+      const payload = { modelo: state.modelo };
+      if (novoTexto !== null && novoTexto !== undefined) payload.conteudo = novoTexto;
+      const resp = await fetch(`/api/conversas/${encodeURIComponent(conversaAlvoId)}/regenerar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      if (resp.status === 401) {
+        exibirTelaLogin("Sessão expirada. Faça login novamente.");
+        return;
+      }
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || `Erro HTTP ${resp.status}`);
+      }
+      await consumirStreamNoCard(conversaAlvoId, resp, card);
+    } catch (err) {
+      if (err.name !== "AbortError" && state.conversaId === conversaAlvoId) {
+        card.querySelector(".live-status").classList.add("hidden");
+        card.querySelector(".md-body").innerHTML =
+          `<div class="error-banner">${esc(err.message || "Falha ao regenerar resposta.")}</div>`;
+      }
+    } finally {
+      if (state.viewerAbortCtrl === ctrl) state.viewerAbortCtrl = null;
+      if (state.conversaId === conversaAlvoId) {
+        state.streaming = false;
+        el.btnCancelar.classList.add("hidden");
+        atualizarEstadoBotoesAnexo();
+        scrollToBottom();
+      }
+      await carregarConversas(el.buscaConversas.value);
+      if (temPermissao("consumo")) carregarResumoConsumoBarra();
+    }
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Menu de Playbooks com / (Slash Commands)                               */
+  /* ---------------------------------------------------------------------- */
+
+  function obterPlaybooksSlash() {
+    const lista = [
+      {
+        cmd: "/cliente",
+        tag: "IXC · SmartOLT",
+        desc: "Diagnóstico completo de cliente (login, serial, IP ou CTO)",
+        prompt: "Diagnostique o cliente (IXC + SmartOLT + BRAS): ",
+        enviar: false,
+      },
+      {
+        cmd: "/queda-pon",
+        tag: "FTTH",
+        desc: "Investigar queda massiva ou atenuação em OLT / PON",
+        prompt: "Investigue a queda de PON na OLT (cruze SmartOLT, Zabbix e Ravicor): ",
+        enviar: false,
+      },
+      {
+        cmd: "/infra",
+        tag: "Zabbix",
+        desc: "Problemas de infraestrutura ativos agora por POP e criticidade",
+        prompt: "Quais são os problemas de infraestrutura ativos agora no Zabbix? Destaque os críticos por POP e traga as métricas atuais.",
+        enviar: true,
+      },
+      {
+        cmd: "/flapping",
+        tag: "Zabbix · 2h",
+        desc: "Oscilações (flapping) de infraestrutura nas últimas 2 horas",
+        prompt: "Faça um levantamento dos eventos e oscilações (flapping) de infraestrutura das últimas 2 horas, separando o que segue ativo do que já normalizou.",
+        enviar: true,
+      },
+      {
+        cmd: "/sites",
+        tag: "Ravicor",
+        desc: "Sondas de sites externos, rotas de trânsito/IX/CDN, DNS e Downdetector",
+        prompt: "Verifique o monitoramento de sites externos, rotas de trânsito/IX/CDN, DNS e Downdetector no Ravicor e aprofunde nas sondas com anomalia.",
+        enviar: true,
+      },
+      {
+        cmd: "/sinal",
+        tag: "SmartOLT",
+        desc: "Auditar ONUs com sinal óptico crítico por OLT ou PON",
+        prompt: "Liste e analise as ONUs com sinal óptico crítico no SmartOLT/Ravicor (informe OLT ou PON se desejar filtrar): ",
+        enviar: false,
+      },
+      {
+        cmd: "/plantao",
+        tag: "Turno · 6h",
+        desc: "Resumo operacional das últimas 6 horas para passagem de turno",
+        prompt: "Gere um resumo operacional das últimas 6 horas (infraestrutura Zabbix + quedas PON SmartOLT + anomalias relevantes) pronto para passagem de turno.",
+        enviar: true,
+      },
+    ];
+    if (ehAdmin()) {
+      lista.splice(4, 0, {
+        cmd: "/bgp",
+        tag: "Admin · Borda",
+        desc: "Borda BGP/OSPF, Ravicor Flow/DDoS e rotas alternativas na topologia",
+        prompt: "Verifique sessões BGP/OSPF, anomalias no Ravicor Flow e rotas alternativas na topologia local para: ",
+        enviar: false,
+      });
+    }
+    return lista;
+  }
+
+  function fecharSlashMenu() {
+    state.slashAberto = false;
+    state.slashItens = [];
+    state.slashIndice = 0;
+    if (el.slashMenu) el.slashMenu.classList.add("hidden");
+  }
+
+  function renderSlashMenu(itens) {
+    if (!el.slashMenu) return;
+    if (!itens.length) {
+      fecharSlashMenu();
+      return;
+    }
+    state.slashAberto = true;
+    state.slashItens = itens;
+    state.slashIndice = Math.min(state.slashIndice, itens.length - 1);
+    el.slashMenu.innerHTML =
+      `<div class="slash-menu-head"><span>Playbooks NOC</span><span>↑↓ navegar · Enter aplicar · Esc fechar</span></div>` +
+      itens
+        .map(
+          (p, i) => `
+        <button class="slash-item ${i === state.slashIndice ? "active" : ""}" type="button" data-slash-idx="${i}">
+          <span class="slash-cmd">${esc(p.cmd)}</span>
+          <span class="slash-desc">${esc(p.desc)}</span>
+          <span class="slash-tag">${esc(p.tag)}</span>
+        </button>`
+        )
+        .join("");
+    el.slashMenu.classList.remove("hidden");
+  }
+
+  function atualizarSlashMenuPeloInput() {
+    const val = el.inputMensagem.value || "";
+    if (!val.startsWith("/") || val.includes("\n") || val.includes(" ")) {
+      fecharSlashMenu();
+      return;
+    }
+    const termo = val.toLowerCase();
+    const filtrados = obterPlaybooksSlash().filter(
+      (p) => p.cmd.startsWith(termo) || p.desc.toLowerCase().includes(termo.slice(1))
+    );
+    renderSlashMenu(filtrados);
+  }
+
+  function aplicarPlaybookSlash(item) {
+    if (!item) return;
+    fecharSlashMenu();
+    if (item.enviar) {
+      el.inputMensagem.value = "";
+      ajustarAlturaTextarea();
+      enviarPergunta(item.prompt);
+      return;
+    }
+    el.inputMensagem.value = item.prompt;
+    ajustarAlturaTextarea();
+    el.inputMensagem.focus();
+    el.inputMensagem.setSelectionRange(el.inputMensagem.value.length, el.inputMensagem.value.length);
   }
 
   function criarCardLiveAssistente(modeloId, statusInicial = "Iniciando investigação...") {
@@ -1140,7 +1504,9 @@
           <span class="model-chip">${esc(nomeModeloCurto(modeloId || state.modelo))}</span>
         </div>
         <div class="msg-actions">
+          <button class="btn-copy-md btn-regen-last hidden" type="button" title="Regenerar esta resposta com o modelo ativo">Regenerar</button>
           <button class="btn-copy-md btn-deep-neon hidden" type="button" title="Reanalisar e aprofundar com Gemini 4 Neon">Aprofundar com Neon</button>
+          <button class="btn-copy-md btn-copy-os hidden" type="button" title="Copiar resumo técnico limpo pronto para O.S. / WhatsApp de campo">Resumo O.S.</button>
           <button class="btn-copy-md btn-copy-only hidden" type="button">Copiar</button>
         </div>
       </div>
@@ -1189,6 +1555,8 @@
     const footerEl = card.querySelector(".msg-footer");
     const deepBtn = card.querySelector(".btn-deep-neon");
     const copyBtn = card.querySelector(".btn-copy-only");
+    const regenBtn = card.querySelector(".btn-regen-last");
+    const osBtn = card.querySelector(".btn-copy-os");
 
     let ferramentasAtivas = [];
     let textoAcumulado = "";
@@ -1257,6 +1625,8 @@
             if (state.conversaId === conversaAlvoId) {
               el.tituloAtivo.textContent = ev.titulo;
             }
+          } else if (ev.tipo === "categoria" && ev.categoria) {
+            aplicarCategoriaLocal(conversaAlvoId, ev.categoria);
           } else if (ev.tipo === "status") {
             statusTextEl.textContent = ev.texto || "Processando...";
           } else if (ev.tipo === "pensamento") {
@@ -1318,9 +1688,23 @@
                 <span>Tokens: ${esc(ev.tokens.total_tokens)} (entrada ${esc(ev.tokens.total_input_tokens || 0)} · saída ${esc(ev.tokens.total_output_tokens || 0)}${thoughtSpan})</span>
                 ${custoSpan}`;
             }
+            if (regenBtn) {
+              regenBtn.classList.remove("hidden");
+              regenBtn.onclick = () => regenerarUltimaResposta(null);
+            }
             if (deepBtn && temPermissao("modelos_pagos") && !(ev.modelo || state.modelo || "").includes("neon")) {
               deepBtn.classList.remove("hidden");
               deepBtn.onclick = aprofundarComNeon;
+            }
+            if (osBtn) {
+              osBtn.classList.remove("hidden");
+              osBtn.onclick = () => {
+                const resumo = gerarResumoOs(textoAcumulado);
+                navigator.clipboard.writeText(resumo).then(() => {
+                  osBtn.textContent = "Resumo copiado";
+                  setTimeout(() => (osBtn.textContent = "Resumo O.S."), 1600);
+                });
+              };
             }
             copyBtn.classList.remove("hidden");
             copyBtn.onclick = () => {
@@ -1455,6 +1839,10 @@
       state.conversaId = nova.id;
       salvarConversaAtivaStorage(nova.id);
       el.tituloAtivo.textContent = nova.titulo || tituloPrev;
+      if (el.selectCategoriaConv) {
+        el.selectCategoriaConv.value = nova.categoria || "";
+        el.selectCategoriaConv.classList.remove("hidden");
+      }
       state.conversas = [
         { ...nova, em_andamento: true },
         ...(state.conversas || []).filter((c) => c.id !== nova.id),
@@ -1472,14 +1860,18 @@
     state.anexosPendentes = [];
     renderAnexosPendentes();
 
-    // Exibe mensagem do analista (incluindo miniaturas/chips dos anexos)
+    // Exibe mensagem do analista (incluindo miniaturas/chips dos anexos e botão Editar)
+    el.messagesContainer.querySelectorAll(".btn-edit-last, .btn-regen-last").forEach((b) => b.remove());
     el.messagesContainer.appendChild(
-      criarCardMensagem({
-        papel: "user",
-        conteudo: pergunta,
-        anexos: anexosSnapshot,
-        criada_em: new Date().toISOString(),
-      })
+      criarCardMensagem(
+        {
+          papel: "user",
+          conteudo: pergunta,
+          anexos: anexosSnapshot,
+          criada_em: new Date().toISOString(),
+        },
+        { ehUltimaUser: true }
+      )
     );
 
     const card = criarCardLiveAssistente(state.modelo, "Iniciando investigação...");
@@ -1585,6 +1977,23 @@
     btn.addEventListener("click", () => definirAbaRapida(btn.dataset.qtab));
   });
   if (el.btnExportarMd) el.btnExportarMd.addEventListener("click", exportarConversaMarkdown);
+  if (el.btnImprimirPdf) el.btnImprimirPdf.addEventListener("click", imprimirConversaPdf);
+  if (el.selectCategoriaConv) {
+    el.selectCategoriaConv.addEventListener("change", () =>
+      atualizarCategoriaConversaAtiva(el.selectCategoriaConv.value)
+    );
+  }
+  if (el.filtroCategoriaConv) {
+    el.filtroCategoriaConv.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-hcat]");
+      if (!btn) return;
+      state.filtroCategoria = btn.dataset.hcat || "";
+      el.filtroCategoriaConv.querySelectorAll("[data-hcat]").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
+      carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+    });
+  }
   el.btnNovaConversa.addEventListener("click", novaVerificacao);
   el.btnFecharQuick.addEventListener("click", fecharQuickPanel);
 
@@ -1625,6 +2034,12 @@
   });
 
   el.listaConversas.addEventListener("click", (e) => {
+    const pinBtn = e.target.closest("[data-pin]");
+    if (pinBtn) {
+      e.stopPropagation();
+      alternarFixarConversa(pinBtn.dataset.pin);
+      return;
+    }
     const delBtn = e.target.closest("[data-del]");
     if (delBtn) {
       e.stopPropagation();
@@ -1643,13 +2058,51 @@
     debounceBusca = setTimeout(() => carregarConversas(el.buscaConversas.value), 180);
   });
 
-  el.inputMensagem.addEventListener("input", ajustarAlturaTextarea);
+  el.inputMensagem.addEventListener("input", () => {
+    ajustarAlturaTextarea();
+    atualizarSlashMenuPeloInput();
+  });
   el.inputMensagem.addEventListener("keydown", (e) => {
+    if (state.slashAberto && state.slashItens.length) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.slashIndice = (state.slashIndice + 1) % state.slashItens.length;
+        renderSlashMenu(state.slashItens);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.slashIndice = (state.slashIndice - 1 + state.slashItens.length) % state.slashItens.length;
+        renderSlashMenu(state.slashItens);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        aplicarPlaybookSlash(state.slashItens[state.slashIndice]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        fecharSlashMenu();
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       el.formChat.requestSubmit();
     }
   });
+
+  if (el.slashMenu) {
+    el.slashMenu.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-slash-idx]");
+      if (!btn) return;
+      const idx = Number(btn.dataset.slashIdx);
+      if (Number.isInteger(idx) && state.slashItens[idx]) {
+        aplicarPlaybookSlash(state.slashItens[idx]);
+      }
+    });
+  }
 
   el.formChat.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1691,6 +2144,36 @@
       const zoomBtn = e.target.closest("[data-lightbox-url]");
       if (zoomBtn) {
         abrirLightboxImagem(zoomBtn.dataset.lightboxUrl, zoomBtn.dataset.lightboxTitle);
+        return;
+      }
+      const codeBtn = e.target.closest(".code-copy-btn");
+      if (codeBtn) {
+        const wrap = codeBtn.closest(".code-block-wrap");
+        const codeEl = wrap && wrap.querySelector("pre code");
+        if (codeEl) {
+          navigator.clipboard.writeText(codeEl.textContent || "").then(() => {
+            codeBtn.textContent = "Copiado";
+            setTimeout(() => (codeBtn.textContent = "Copiar"), 1500);
+          });
+        }
+        return;
+      }
+      const csvBtn = e.target.closest(".table-csv-btn");
+      if (csvBtn) {
+        const wrap = csvBtn.closest(".table-wrap");
+        const tableEl = wrap && wrap.querySelector("table");
+        if (tableEl) {
+          const csv = extrairTabelaCsv(tableEl);
+          const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `tabela_${slugArquivo(el.tituloAtivo ? el.tituloAtivo.textContent : "noc")}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
       }
     });
   }

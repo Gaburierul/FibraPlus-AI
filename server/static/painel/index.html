@@ -7,8 +7,8 @@
   <title>AI NOC — Painel de Investigação</title>
   <link rel="icon" type="image/svg+xml" href="/api/brand/favicon.svg" />
   <link rel="shortcut icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=noc10" />
-  <script src="/static/theme_init.js?v=noc10"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=noc11" />
+  <script src="/static/theme_init.js?v=noc11"></script>
 </head>
 <body>
   <!-- Overlay de Autenticação (User vs Admin) -->
@@ -234,6 +234,15 @@
           </svg>
           <input id="busca-conversas" type="search" placeholder="Filtrar investigações..." autocomplete="off" />
         </div>
+        <div class="history-filters" id="filtro-categoria-conv" role="group" aria-label="Filtrar histórico por categoria">
+          <button class="hist-filter-pill active" data-hcat="" type="button">Todas</button>
+          <button class="hist-filter-pill" data-hcat="__pin__" type="button">Fixadas</button>
+          <button class="hist-filter-pill" data-hcat="backbone" type="button">Backbone</button>
+          <button class="hist-filter-pill" data-hcat="ftth" type="button">FTTH</button>
+          <button class="hist-filter-pill" data-hcat="cliente" type="button">Cliente</button>
+          <button class="hist-filter-pill" data-hcat="borda" type="button">Borda</button>
+          <button class="hist-filter-pill" data-hcat="externo" type="button">Externo</button>
+        </div>
         <ul class="conversation-list" id="lista-conversas"></ul>
       </section>
 
@@ -266,12 +275,28 @@
           </button>
           <div class="topbar-title-wrap">
             <h1 class="topbar-title" id="titulo-ativo">Nova verificação</h1>
+            <select class="conv-cat-select hidden" id="select-categoria-conv" aria-label="Categoria da conversa" title="Etiquetar conversa por área">
+              <option value="">Sem tag</option>
+              <option value="backbone">Backbone</option>
+              <option value="ftth">FTTH</option>
+              <option value="cliente">Cliente</option>
+              <option value="borda">Borda</option>
+              <option value="externo">Externo</option>
+            </select>
             <div class="status-pills" id="status-integracoes" aria-label="Status das integrações"></div>
           </div>
         </div>
 
         <div class="topbar-right">
           <div class="model-switch" role="group" aria-label="Seleção de modelo"></div>
+
+          <button class="icon-btn hidden" id="btn-imprimir-pdf" type="button" title="Imprimir ou salvar conversa em PDF" aria-label="Imprimir ou salvar conversa em PDF">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="6 9 6 2 18 2 18 9" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke-linecap="round" stroke-linejoin="round" />
+              <rect x="6" y="14" width="12" height="8" rx="1" />
+            </svg>
+          </button>
 
           <button class="icon-btn hidden" id="btn-exportar-md" type="button" title="Exportar conversa em Markdown (.md)" aria-label="Exportar conversa em Markdown">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -393,6 +418,7 @@
       <!-- Barra de Entrada -->
       <footer class="composer-wrap">
         <form class="composer" id="form-chat">
+          <div class="slash-menu hidden" id="slash-menu" role="listbox" aria-label="Playbooks rápidos"></div>
           <div class="composer-drop-hint" id="composer-drop-hint" aria-hidden="true">
             Solte imagens ou arquivos aqui (máx. 3 por mensagem · 10 MB)
           </div>
@@ -401,7 +427,7 @@
           <textarea
             id="input-mensagem"
             rows="1"
-            placeholder="Descreva o incidente, equipamento, site externo, cidade, login ou IP — ou cole prints (Ctrl+V) / anexe logs..."
+            placeholder="Descreva o incidente, digite / para playbooks, cole prints (Ctrl+V) ou arraste logs/PDF/CSV..."
             autocomplete="off"
           ></textarea>
           <input
@@ -464,12 +490,12 @@
   </div>
 
   <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
-  <script src="/static/utils.js?v=noc10"></script>
-  <script src="/static/plantao.js?v=noc10"></script>
-  <script src="/static/filtros_alertas.js?v=noc10"></script>
-  <script src="/static/alertas_feed.js?v=noc10"></script>
-  <script src="/static/usuarios.js?v=noc10"></script>
-  <script src="/static/quick_panels.js?v=noc10"></script>
-  <script src="/static/app.js?v=noc10"></script>
+  <script src="/static/utils.js?v=noc11"></script>
+  <script src="/static/plantao.js?v=noc11"></script>
+  <script src="/static/filtros_alertas.js?v=noc11"></script>
+  <script src="/static/alertas_feed.js?v=noc11"></script>
+  <script src="/static/usuarios.js?v=noc11"></script>
+  <script src="/static/quick_panels.js?v=noc11"></script>
+  <script src="/static/app.js?v=noc11"></script>
 </body>
 </html>

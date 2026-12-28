@@ -13,7 +13,23 @@
     abrirFeedAlertas,
     fecharFeedAlertas,
     abrirGestaoUsuarios,
+    investigarNoChat,
   }) {
+  // Delegação única para todos os botões "Investigar" por linha das Consultas Rápidas
+  if (el.quickPanelBody && !el.quickPanelBody.dataset.investigarBound) {
+    el.quickPanelBody.dataset.investigarBound = "1";
+    el.quickPanelBody.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-investigar-prompt]");
+      if (!btn || typeof investigarNoChat !== "function") return;
+      e.stopPropagation();
+      const prompt = btn.dataset.investigarPrompt || "";
+      if (prompt) investigarNoChat(prompt);
+    });
+  }
+
+  function btnInvestigarLinha(promptTexto, titulo = "Abrir investigação focada neste item no chat") {
+    return `<button class="btn-row-investigar" type="button" data-investigar-prompt="${esc(promptTexto)}" title="${esc(titulo)}">Investigar</button>`;
+  }
   /* ---------------------------------------------------------------------- */
   /* Painel de Consultas Rápidas (0 tokens de IA)                           */
   /* ---------------------------------------------------------------------- */
@@ -329,16 +345,18 @@
       const mostrarTipo = escopo === "todos";
       const rows = probs.length
         ? probs
-            .map(
-              (p) => `<tr>
+            .map((p) => {
+              const promptItem = `Investigue especificamente o incidente ativo no equipamento ${p.host}: "${p.problema}" (severidade ${p.severidade}, início ${p.desde}). Traga métricas atuais, histórico recente, possível causa raiz e correlações técnicas.`;
+              return `<tr>
                 <td>${sevBadge(p.severidade_num, p.severidade)}${mostrarTipo ? ` <span class="badge badge-neutral">${p.tipo === "cliente" ? "Cliente" : "Infra"}</span>` : ""}</td>
                 <td class="mono">${esc(p.host)}</td>
                 <td>${esc(p.problema)}</td>
                 <td class="mono">${esc(p.desde)}</td>
-              </tr>`
-            )
+                <td>${btnInvestigarLinha(promptItem)}</td>
+              </tr>`;
+            })
             .join("")
-        : `<tr><td colspan="4" class="text-ok-bold">Nenhum problema ativo para este filtro.</td></tr>`;
+        : `<tr><td colspan="5" class="text-ok-bold">Nenhum problema ativo para este filtro.</td></tr>`;
 
       const notaOrdem = mostrarTipo
         ? `<div class="quick-strip">Ordenação cronológica ativa (incidentes mais recentes primeiro, combinando infraestrutura e clientes).</div>`
@@ -353,7 +371,7 @@
         ${notaOrdem}
         <div class="table-wrap">
           <table class="noc-table">
-            <thead><tr><th>Severidade${mostrarTipo ? " / Tipo" : ""}</th><th>Equipamento</th><th>Problema</th><th>Horário</th></tr></thead>
+            <thead><tr><th>Severidade${mostrarTipo ? " / Tipo" : ""}</th><th>Equipamento</th><th>Problema</th><th>Horário</th><th>Ação</th></tr></thead>
             <tbody>${rows}</tbody>
           </table>
         </div>`;
@@ -709,6 +727,7 @@
                     : `<span class="badge badge-ok">Normal</span>`;
                 const sigVal = p.average_signal != null && p.average_signal !== "" ? `${p.average_signal} dBm` : "-";
                 const ctoTxt = outInfo && outInfo.odb_names ? outInfo.odb_names.slice(0, 36) : p.description || "-";
+                const promptPon = `Investigue especificamente a porta PON ${p.pon} (${p.pon_type || "GPON"}) da OLT ${olt.name || d.host}: verifique status, ONUs offline/LOS/Power fail, sinal óptico médio, CTOs afetadas e correlação com Zabbix e IXC.`;
                 return `<tr>
                   <td class="mono"><strong>PON ${esc(p.pon)}</strong></td>
                   <td><span class="badge badge-neutral">${esc(p.pon_type || "GPON")}</span></td>
@@ -718,10 +737,11 @@
                   <td class="mono">${esc(p.tx_power || "-")}</td>
                   <td>${quedaHtml}</td>
                   <td>${esc(ctoTxt)}</td>
+                  <td>${btnInvestigarLinha(promptPon)}</td>
                 </tr>`;
               })
               .join("")
-          : `<tr><td colspan="8" class="text-ok-bold">Nenhuma porta PON encontrada para este filtro.</td></tr>`;
+          : `<tr><td colspan="9" class="text-ok-bold">Nenhuma porta PON encontrada para este filtro.</td></tr>`;
 
         el.quickPanelBody.innerHTML = `
           ${stripHtml}
@@ -733,7 +753,7 @@
           </div>
           <div class="table-wrap">
             <table class="noc-table">
-              <thead><tr><th>Porta PON</th><th>Tipo</th><th>Status</th><th>Online / Total</th><th>Sinal médio</th><th>TX OLT</th><th>Queda / Alerta</th><th>Descrição / CTOs</th></tr></thead>
+              <thead><tr><th>Porta PON</th><th>Tipo</th><th>Status</th><th>Online / Total</th><th>Sinal médio</th><th>TX OLT</th><th>Queda / Alerta</th><th>Descrição / CTOs</th><th>Ação</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>`;
@@ -1180,13 +1200,14 @@
             const cls = s.status === "OK" ? "badge-ok" : s.status === "Pausado" ? "badge-neutral" : s.status === "Alerta" ? "badge-warn" : "badge-danger";
             const btnHist = s.sensor_id
               ? `<button class="btn-secondary btn-sm btn-xs" data-ravi-hist="${esc(s.sensor_id)}" data-ravi-nome="${esc(s.nome)}" type="button">Histórico 4h</button>`
-              : "-";
+              : "";
+            const promptSonda = `Investigue especificamente a sonda externa "${s.nome}" (${s.alvo || "-"}, status ${s.status}, leitura ${s.valor || "-"}) no Ravicor: consulte o histórico do sensor, verifique DNS/rotas e informe se há degradação local ou externa.`;
             return `<tr>
               <td><strong>${esc(s.nome)}</strong></td>
               <td class="mono">${esc(s.alvo || "-")}</td>
               <td><span class="badge ${cls}">${esc(s.status)}</span></td>
               <td class="mono">${esc(s.valor || "-")}</td>
-              <td>${btnHist}</td>
+              <td style="white-space:nowrap;">${btnHist} ${btnInvestigarLinha(promptSonda)}</td>
             </tr>`;
           })
           .join("");
@@ -1512,8 +1533,9 @@
         const badgeCausa = (c) => (c === "los" ? "badge-danger" : "badge-warn");
         const labelCausa = (c) => String(c || "").replace(/_/g, " ").toUpperCase();
         const outRows = pons
-          .map(
-            (p) => `<tr>
+          .map((p) => {
+            const promptOut = `Investigue a queda ativa na OLT ${p.olt_name}, PON ${p.pon} (causa ${labelCausa(p.causa)}, ${p.los} LOS / ${p.power_fail} PWR / ${p.offline} OFF, desde ${p.desde || "-"}). Cruze SmartOLT, Zabbix, Ravicor e CTOs afetadas (${p.odb_names || "-"}).`;
+            return `<tr>
               <td><span class="badge ${badgeCausa(p.causa)}">${esc(labelCausa(p.causa))}</span></td>
               <td class="mono">${esc(p.olt_name)}</td>
               <td class="mono">PON ${esc(p.pon)}</td>
@@ -1521,8 +1543,9 @@
               <td class="mono">${esc(p.los)} LOS / ${esc(p.power_fail)} PWR / ${esc(p.offline)} OFF</td>
               <td class="mono">${esc(p.odb_count || 0)}${p.odb_names ? ` (${esc(p.odb_names.slice(0, 42))})` : ""}</td>
               <td class="mono">${esc(p.desde || "-")}</td>
-            </tr>`
-          )
+              <td>${btnInvestigarLinha(promptOut)}</td>
+            </tr>`;
+          })
           .join("");
         const oltRows = (d.olts || [])
           .map((o) => {
@@ -1553,8 +1576,8 @@
           </div>
           <h4 class="quick-subhead">Quedas ativas de PON${staleNota}</h4>
           <div class="table-wrap"><table class="noc-table">
-            <thead><tr><th>Causa</th><th>OLT</th><th>PON</th><th>Zona / Desc.</th><th>Afetadas</th><th>CTOs / ODBs</th><th>Desde</th></tr></thead>
-            <tbody>${outRows || '<tr><td colspan="7" class="text-ok-bold">Nenhuma queda ativa de PON no SmartOLT.</td></tr>'}</tbody>
+            <thead><tr><th>Causa</th><th>OLT</th><th>PON</th><th>Zona / Desc.</th><th>Afetadas</th><th>CTOs / ODBs</th><th>Desde</th><th>Ação</th></tr></thead>
+            <tbody>${outRows || '<tr><td colspan="8" class="text-ok-bold">Nenhuma queda ativa de PON no SmartOLT.</td></tr>'}</tbody>
           </table></div>
           <h4 class="quick-subhead quick-subhead-lg">Saúde das OLTs (uptime, temperatura e energia)</h4>
           <div class="table-wrap"><table class="noc-table">
@@ -1593,11 +1616,11 @@
         .map((o) => {
           const stLow = String(o.status || "").toLowerCase();
           const stCls = stLow === "online" ? "badge-ok" : stLow === "los" ? "badge-danger" : "badge-warn";
-          const acoes = isBuscar && o.external_id
-            ? `<td>
-                <button class="btn-secondary btn-sm btn-xs" data-so-act="historico" data-so-eid="${esc(o.external_id)}" type="button">Hist. 24h</button>
-                <button class="btn-secondary btn-sm btn-xs" data-so-act="tempo_real" data-so-eid="${esc(o.external_id)}" type="button">Ao vivo</button>
-              </td>`
+          const alvoOnu = o.sn || o.username || o.nome || o.external_id || "";
+          const promptOnu = `Diagnostique especificamente a ONU ${alvoOnu} (OLT ${o.olt || o.olt_id || "-"}, PON ${o.pon || "-"}/${o.onu ?? "-"}, CTO ${o.odb || "-"}, status ${o.status || "-"}, sinal ${o.signal_1310 || "-"}): cruze IXC, SmartOLT e BRAS.`;
+          const extrasBuscar = isBuscar && o.external_id
+            ? `<button class="btn-secondary btn-sm btn-xs" data-so-act="historico" data-so-eid="${esc(o.external_id)}" type="button">Hist. 24h</button>
+               <button class="btn-secondary btn-sm btn-xs" data-so-act="tempo_real" data-so-eid="${esc(o.external_id)}" type="button">Ao vivo</button> `
             : "";
           return `<tr>
             <td class="mono">${esc(o.olt || o.olt_id || "-")}</td>
@@ -1607,11 +1630,11 @@
             <td class="mono">${esc(o.odb || "-")}</td>
             <td><span class="badge ${stCls}">${esc(o.status || "-")}</span></td>
             <td class="mono">${esc(o.signal_1310 || "-")}${o.signal ? ` (${esc(o.signal)})` : ""}</td>
-            ${acoes}
+            <td style="white-space:nowrap;">${extrasBuscar}${btnInvestigarLinha(promptOnu)}</td>
           </tr>`;
         })
         .join("");
-      const colSpan = isBuscar ? 8 : 7;
+      const colSpan = 8;
       const campoInfo = isBuscar && d.campo_encontrado
         ? `<div class="kpi-card"><span class="kpi-label">Encontrado por</span><span class="kpi-val kpi-val-md">${esc(d.campo_encontrado)}</span></div>`
         : "";
@@ -1622,7 +1645,7 @@
           ${campoInfo}
         </div>
         <div class="table-wrap"><table class="noc-table">
-          <thead><tr><th>OLT</th><th>PON/ONU</th><th>Serial</th><th>Nome / Login</th><th>CTO / ODB</th><th>Status</th><th>Sinal (1310)</th>${isBuscar ? "<th>Ações (1 ONU)</th>" : ""}</tr></thead>
+          <thead><tr><th>OLT</th><th>PON/ONU</th><th>Serial</th><th>Nome / Login</th><th>CTO / ODB</th><th>Status</th><th>Sinal (1310)</th><th>Ações</th></tr></thead>
           <tbody>${rows || `<tr><td colspan="${colSpan}">Nenhuma ONU encontrada para o filtro informado.</td></tr>`}</tbody>
         </table></div>
         <div id="q-so-onu-detalhe"></div>`;

@@ -54,13 +54,72 @@
       .slice(0, 48) || "verificacao";
   }
 
+  const ROTULOS_CATEGORIA = {
+    backbone: "Backbone",
+    ftth: "FTTH",
+    cliente: "Cliente",
+    borda: "Borda",
+    externo: "Externo",
+  };
+
+  function rotuloCategoria(cat) {
+    return ROTULOS_CATEGORIA[String(cat || "").toLowerCase()] || "";
+  }
+
+  function extrairTabelaCsv(tableEl) {
+    if (!tableEl) return "";
+    const linhas = [];
+    tableEl.querySelectorAll("tr").forEach((tr) => {
+      const celulas = Array.from(tr.querySelectorAll("th, td")).map((td) => {
+        const txt = (td.innerText || td.textContent || "").replace(/\s+/g, " ").trim();
+        const escaped = txt.replace(/"/g, '""');
+        return /[;"\n\r]/.test(escaped) ? `"${escaped}"` : escaped;
+      });
+      if (celulas.length) linhas.push(celulas.join(";"));
+    });
+    return "\uFEFF" + linhas.join("\r\n");
+  }
+
+  function gerarResumoOs(markdown) {
+    const bruto = String(markdown || "").replace(/\r\n/g, "\n").trim();
+    if (!bruto) return "";
+    let limpo = bruto
+      .replace(/```[\s\S]*?```/g, "")
+      .replace(/^\s*\|?[\s:-]+\|[\s|:-]*$/gm, "")
+      .replace(/^\s*\|(.+)\|\s*$/gm, (_, row) =>
+        "• " + row.split("|").map((c) => c.trim()).filter(Boolean).join(" | ")
+      )
+      .replace(/^#{1,4}\s+(.+)$/gm, (_, h) => `\n${h.trim().toUpperCase()}:`)
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, "[CPF_OCULTADO]")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+    if (limpo.length > 1400) {
+      const rec = limpo.slice(0, 1380);
+      const ultQuebra = rec.lastIndexOf("\n");
+      limpo = (ultQuebra > 600 ? rec.slice(0, ultQuebra) : rec).trim() + "\n[... resumo truncado ...]";
+    }
+    return `[Resumo Técnico NOC]\n${limpo}`;
+  }
+
   /* Renderizador Markdown seguro (com escape prévio de HTML e suporte a tabelas) */
   function renderMarkdown(raw) {
     const texto = String(raw || "").replace(/\r\n/g, "\n");
     const codeBlocks = [];
-    const semBlocos = texto.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
+    const semBlocos = texto.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = codeBlocks.length;
-      codeBlocks.push(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`);
+      const rotuloLang = esc((lang || "código").trim());
+      codeBlocks.push(
+        `<div class="code-block-wrap">` +
+          `<div class="code-block-head"><span class="code-lang">${rotuloLang}</span>` +
+          `<button class="code-copy-btn" type="button">Copiar</button></div>` +
+          `<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>` +
+        `</div>`
+      );
       return `\u0000CODEBLOCK_${idx}\u0000`;
     });
 
@@ -144,7 +203,15 @@
         const trs = rows
           .map((r) => `<tr>${headers.map((_, ci) => `<td>${inline(r[ci] || "")}</td>`).join("")}</tr>`)
           .join("");
-        html.push(`<div class="table-wrap"><table class="noc-table"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>`);
+        html.push(
+          `<div class="table-wrap">` +
+            `<div class="table-toolbar">` +
+              `<span class="table-toolbar-meta">${rows.length} ${rows.length === 1 ? "linha" : "linhas"}</span>` +
+              `<button class="table-csv-btn" type="button" title="Exportar esta tabela em CSV (Excel)">Baixar CSV</button>` +
+            `</div>` +
+            `<table class="noc-table"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>` +
+          `</div>`
+        );
         continue;
       }
 
@@ -210,6 +277,9 @@
     fmtDataCurta,
     fmtBytes,
     slugArquivo,
+    rotuloCategoria,
+    extrairTabelaCsv,
+    gerarResumoOs,
     renderMarkdown,
   };
 })(window.NocPainel = window.NocPainel || {});
