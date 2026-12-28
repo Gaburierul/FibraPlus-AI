@@ -15,6 +15,7 @@
     if (!id) return "NVIDIA NOC";
     const low = String(id).toLowerCase();
     if (low.includes("neon")) return "Neon";
+    if (low.includes("helium")) return "Helium";
     if (low.includes("hydrogen")) return "Hydrogen";
     if (low.includes("nemotron")) return "NVIDIA NOC";
     if (low.includes("llama-3.3-70b")) return "Llama 3.3 70B";

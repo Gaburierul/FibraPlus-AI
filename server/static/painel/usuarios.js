@@ -91,7 +91,7 @@
             <input class="quick-input" id="usr-novo-senha" type="password" minlength="8" maxlength="128" placeholder="Senha inicial (mín. 8 caracteres)" autocomplete="new-password" required />
             <select class="quick-select" id="usr-novo-papel" aria-label="Perfil do novo usuário">
               <option value="user" selected>Suporte (NVIDIA · sem dados internos)</option>
-              <option value="admin">Administrador (acesso completo + Hydrogen/Neon)</option>
+              <option value="admin">Administrador (acesso completo + Helium/Neon)</option>
             </select>
             <button class="btn-primary btn-sm" id="usr-btn-criar" type="submit">Criar usuário</button>
           </div>

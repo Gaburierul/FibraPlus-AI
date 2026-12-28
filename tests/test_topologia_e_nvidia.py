@@ -528,7 +528,7 @@ def test_agente_nvidia_falha_aciona_fallback_gemini(monkeypatch):
     assert any("alternando automaticamente" in s for s in status_msgs)
     concluido = next(e for e in eventos if e["tipo"] == "concluido")
     assert concluido["provedor"] == "gemini"
-    assert concluido["modelo"] == "gemini-4-hydrogen"
+    assert concluido["modelo"] == "gemini-4-helium"
     assert concluido["texto_completo"] == "Respondido pelo fallback Gemini."
 
 
@@ -551,7 +551,7 @@ def test_custos_nvidia_zero_e_painel_config_dinamico(monkeypatch):
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     cfg_sem = client.get("/api/config").json()
     assert cfg_sem["provedor_ativo"] == "gemini"
-    assert cfg_sem["modelo_padrao"] == "gemini-4-hydrogen"
+    assert cfg_sem["modelo_padrao"] == "gemini-4-helium"
     assert cfg_sem["integracoes"]["nvidia"] is False
     assert "topologia" in cfg_sem["integracoes"]
 
@@ -564,7 +564,7 @@ def test_custos_nvidia_zero_e_painel_config_dinamico(monkeypatch):
     assert cfg_com["integracoes"]["nvidia"] is True
     ids = {m["id"] for m in cfg_com["modelos"]}
     assert llm_provider.NVIDIA_MODELO_CHAT_PADRAO in ids
-    assert "gemini-4-hydrogen" in ids
+    assert "gemini-4-helium" in ids
     assert "gemini-4-neon" in ids
     # Garante IA NVIDIA unificada (1 modelo NVIDIA) e nenhum modelo repetindo hint no nome
     nv_list = [m for m in cfg_com["modelos"] if m.get("provider") == "nvidia"]

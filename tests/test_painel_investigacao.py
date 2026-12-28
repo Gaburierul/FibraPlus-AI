@@ -148,9 +148,10 @@ def test_zabbix_pon_summary_infere_total_sem_item_provisionadas():
 
 def test_agente_streaming_function_calling_stateless_preserva_steps(monkeypatch):
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
-    assert resolver_modelo("hydrogen")[0] == "gemini-4-hydrogen"
+    assert resolver_modelo("helium")[0] == "gemini-4-helium"
+    assert resolver_modelo("hydrogen")[0] == "gemini-4-helium"
     assert resolver_modelo("neon")[0] == "gemini-4-neon"
-    assert resolver_modelo("invalido")[0] == "gemini-4-hydrogen"
+    assert resolver_modelo("invalido")[0] == "gemini-4-helium"
 
     chamadas_input = []
 
@@ -275,10 +276,10 @@ def test_painel_fastapi_rotas_e_sse(tmp_path, monkeypatch):
     assert client.get("/api/health").json()["status"] == "ok"
 
     cfg = client.get("/api/config").json()
-    assert cfg["modelo_padrao"] == "gemini-4-hydrogen"
-    assert {m["id"] for m in cfg["modelos"]} == {"gemini-4-hydrogen", "gemini-4-neon"}
+    assert cfg["modelo_padrao"] == "gemini-4-helium"
+    assert {m["id"] for m in cfg["modelos"]} == {"gemini-4-helium", "gemini-4-neon"}
 
-    criada = client.post("/api/conversas", json={"modelo": "gemini-4-hydrogen"}).json()
+    criada = client.post("/api/conversas", json={"modelo": "gemini-4-helium"}).json()
     cid = criada["id"]
 
     with client.stream(

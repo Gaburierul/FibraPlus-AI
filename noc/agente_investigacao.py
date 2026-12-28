@@ -6,7 +6,7 @@ Opera estritamente sobre o catálogo de ferramentas somente leitura em
 - Provedor principal: IA unificada na NVIDIA NIM (``NVIDIA NOC`` — padrão
   ``nvidia/nemotron-3.5-super-vl-120b-a12b`` com raciocínio ativo e saída de até 16k tokens).
 - Perfil ``user``: restrito exclusivamente à IA unificada NVIDIA e às ferramentas operacionais.
-- Perfil ``admin``: acesso completo às ferramentas e modelos pagos Gemini (``Hydrogen``/``Neon``)
+- Perfil ``admin``: acesso completo às ferramentas e modelos pagos Gemini (``Helium``/``Neon``)
   como recurso opcional ou fallback automático caso a NVIDIA fique indisponível.
 """
 from __future__ import annotations
@@ -37,17 +37,17 @@ load_dotenv(RAIZ / ".env")
 
 REGRAS_TAGS = RAIZ / "docs" / "regras_tags_zabbix.md"
 
-MODELO_CHAT_PADRAO = os.getenv("NOC_CHAT_MODEL", "").strip() or "gemini-4-hydrogen"
+MODELO_CHAT_PADRAO = os.getenv("NOC_CHAT_MODEL", "").strip() or "gemini-4-helium"
 MODELO_CHAT_PROFUNDO = os.getenv("NOC_CHAT_MODEL_DEEP", "").strip() or "gemini-4-neon"
 
 MODELOS_DISPONIVEIS: dict[str, dict[str, str]] = {
-    "gemini-4-hydrogen": {
-        "id": "gemini-4-hydrogen",
+    "gemini-4-helium": {
+        "id": "gemini-4-helium",
         "provider": "gemini",
-        "nome": "Hydrogen",
+        "nome": "Helium",
         "hint": "Rápido",
-        "rotulo": "Gemini 4 Hydrogen",
-        "perfil": "Rápido e equilibrado para verificações do dia a dia",
+        "rotulo": "Gemini 4 Helium",
+        "perfil": "Sucessor do Hydrogen: mais rápido, inteligente e eficiente pelo mesmo custo",
         "thinking_padrao": "low",
     },
     "gemini-4-neon": {
@@ -89,8 +89,8 @@ CHAT_TIMEOUT_MS = max(15_000, min(CHAT_TIMEOUT_MS, 240_000))
 def obter_modelos_disponiveis(*, papel: str = "admin") -> dict[str, dict[str, str]]:
     """Retorna o catálogo ativo de modelos conforme o perfil.
 
-    - ``admin``: modelos NVIDIA NIM + modelos pagos Gemini (Hydrogen/Neon) como bônus.
-    - ``user``: estritamente modelos NVIDIA NIM (nunca libera Hydrogen/Neon).
+    - ``admin``: modelos NVIDIA NIM + modelos pagos Gemini (Helium/Neon) como bônus.
+    - ``user``: estritamente modelos NVIDIA NIM (nunca libera Helium/Neon).
     """
     from noc.llm_provider import modelos_nvidia_chat, nvidia_configurada
 
@@ -114,15 +114,15 @@ def modelo_chat_padrao_ativo(*, papel: str = "admin") -> str:
         return next(iter(modelos_nvidia_chat().keys()))
     if provedor_chat() == "nvidia" and nvidia_configurada():
         return next(iter(modelos_nvidia_chat().keys()))
-    return MODELO_CHAT_PADRAO if MODELO_CHAT_PADRAO in MODELOS_DISPONIVEIS else "gemini-4-hydrogen"
+    return MODELO_CHAT_PADRAO if MODELO_CHAT_PADRAO in MODELOS_DISPONIVEIS else "gemini-4-helium"
 
 
 def _modelo_gemini_equivalente(model_id: str) -> tuple[str, str]:
-    """Escolhe o modelo Gemini equivalente (Hydrogen ou Neon) ao acionar fallback de um modelo NVIDIA."""
+    """Escolhe o modelo Gemini equivalente (Helium ou Neon) ao acionar fallback de um modelo NVIDIA."""
     chave = (model_id or "").strip().lower()
     if any(t in chave for t in ("reasoning", "ultra", "deep", "r1", "235b", "550b", "profundo", "neon")):
         return "gemini-4-neon", MODELOS_DISPONIVEIS["gemini-4-neon"]["thinking_padrao"]
-    return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
+    return "gemini-4-helium", MODELOS_DISPONIVEIS["gemini-4-helium"]["thinking_padrao"]
 
 
 def resolver_modelo(modelo_solicitado: str | None = None, *, papel: str = "admin") -> tuple[str, str]:
@@ -143,7 +143,7 @@ def resolver_modelo(modelo_solicitado: str | None = None, *, papel: str = "admin
     low = bruto.lower()
 
     if not eh_admin and eh_modelo_pago(bruto):
-        raise PermissionError("Os modelos Gemini Hydrogen e Neon são exclusivos do perfil administrador.")
+        raise PermissionError("Os modelos Gemini Helium e Neon são exclusivos do perfil administrador.")
 
     nv_unico = next(iter(modelos_nvidia_chat().keys()))
     aliases_nv_legados = {
@@ -168,20 +168,20 @@ def resolver_modelo(modelo_solicitado: str | None = None, *, papel: str = "admin
         padrao = modelo_chat_padrao_ativo(papel="user")
         return padrao, catalogo[padrao]["thinking_padrao"]
 
-    if low == "hydrogen":
-        return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
+    if low in {"helium", "gemini-helium", "gemini-4-helium", "hydrogen", "gemini-4-hydrogen"}:
+        return "gemini-4-helium", MODELOS_DISPONIVEIS["gemini-4-helium"]["thinking_padrao"]
     if low == "neon":
         return "gemini-4-neon", MODELOS_DISPONIVEIS["gemini-4-neon"]["thinking_padrao"]
 
     if low in aliases_nv_legados:
         if nvidia_configurada():
             return nv_unico, catalogo[nv_unico]["thinking_padrao"]
-        return "gemini-4-hydrogen", MODELOS_DISPONIVEIS["gemini-4-hydrogen"]["thinking_padrao"]
+        return "gemini-4-helium", MODELOS_DISPONIVEIS["gemini-4-helium"]["thinking_padrao"]
 
     if low in {"rapido", "rápido", "profundo"}:
         if provedor_chat() == "nvidia" and nvidia_configurada():
             return nv_unico, catalogo[nv_unico]["thinking_padrao"]
-        chave_gem = "gemini-4-neon" if low == "profundo" else "gemini-4-hydrogen"
+        chave_gem = "gemini-4-neon" if low == "profundo" else "gemini-4-helium"
         return chave_gem, MODELOS_DISPONIVEIS[chave_gem]["thinking_padrao"]
 
     if low in mapa_ci:
@@ -487,7 +487,7 @@ def _formatar_erro_api(exc: Exception, modelo: str) -> str:
     if codigo == 429 or "rate limit" in low or "quota" in low:
         return (
             f"Limite de requisições da API Gemini atingido (HTTP 429) para {modelo}. "
-            "Aguarde alguns segundos e tente novamente, ou alterne para o modelo Hydrogen."
+            "Aguarde alguns segundos e tente novamente, ou alterne para o modelo Helium."
         )
     if codigo == 503 or "high demand" in low or "overloaded" in low:
         return (
@@ -917,7 +917,7 @@ def investigar_streaming(
     if not eh_admin and eh_modelo_pago(modelo):
         yield {
             "tipo": "erro",
-            "mensagem": "Acesso negado: os modelos Gemini Hydrogen e Neon são exclusivos do perfil administrador.",
+            "mensagem": "Acesso negado: os modelos Gemini Helium e Neon são exclusivos do perfil administrador.",
         }
         return
 
@@ -991,7 +991,7 @@ def investigar_streaming(
     if not eh_admin:
         yield {
             "tipo": "erro",
-            "mensagem": "Acesso negado: os modelos Gemini Hydrogen e Neon são exclusivos do perfil administrador.",
+            "mensagem": "Acesso negado: os modelos Gemini Helium e Neon são exclusivos do perfil administrador.",
         }
         return
 

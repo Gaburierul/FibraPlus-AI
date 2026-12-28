@@ -7,8 +7,8 @@
   <title>AI NOC — Painel de Investigação</title>
   <link rel="icon" type="image/svg+xml" href="/api/brand/favicon.svg" />
   <link rel="shortcut icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=noc11" />
-  <script src="/static/theme_init.js?v=noc11"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=noc12" />
+  <script src="/static/theme_init.js?v=noc12"></script>
 </head>
 <body>
   <!-- Overlay de Autenticação (User vs Admin) -->
@@ -223,6 +223,31 @@
 
       <!-- Histórico de Verificações -->
       <section class="sidebar-section sidebar-history">
+        <div class="folders-block" id="folders-block">
+          <div class="section-label">
+            <span>Pastas</span>
+            <button class="btn-inline-add" id="btn-nova-pasta" type="button" title="Criar nova pasta para organizar chats">+ Nova</button>
+          </div>
+          <form class="folder-editor hidden" id="form-pasta-inline">
+            <input id="input-nome-pasta" type="text" maxlength="50" placeholder="Nome da pasta (ex.: Borda SP, OLT Central)..." autocomplete="off" />
+            <div class="folder-editor-row">
+              <div class="folder-color-picker" id="folder-color-picker" role="group" aria-label="Cor da pasta">
+                <button class="folder-color-dot active" data-fcor="azul" type="button" title="Azul" style="background:#0b65da;"></button>
+                <button class="folder-color-dot" data-fcor="verde" type="button" title="Verde" style="background:#047857;"></button>
+                <button class="folder-color-dot" data-fcor="vermelho" type="button" title="Vermelho" style="background:#be123c;"></button>
+                <button class="folder-color-dot" data-fcor="ambar" type="button" title="Âmbar" style="background:#c2410c;"></button>
+                <button class="folder-color-dot" data-fcor="roxo" type="button" title="Índigo" style="background:#6d28d9;"></button>
+                <button class="folder-color-dot" data-fcor="grafite" type="button" title="Grafite" style="background:#475569;"></button>
+              </div>
+              <div class="folder-editor-btns">
+                <button class="btn-secondary btn-xs" id="btn-cancelar-pasta" type="button">Cancelar</button>
+                <button class="btn-primary btn-xs" id="btn-salvar-pasta" type="submit">Salvar</button>
+              </div>
+            </div>
+          </form>
+          <ul class="folder-list" id="lista-pastas"></ul>
+        </div>
+
         <div class="section-label">
           <span>Histórico</span>
           <span class="history-count" id="history-count">0</span>
@@ -274,7 +299,15 @@
             </svg>
           </button>
           <div class="topbar-title-wrap">
-            <h1 class="topbar-title" id="titulo-ativo">Nova verificação</h1>
+            <h1 class="topbar-title" id="titulo-ativo" title="Duplo clique para renomear">Nova verificação</h1>
+            <button class="icon-btn icon-btn-xs hidden" id="btn-renomear-conv" type="button" title="Renomear conversa" aria-label="Renomear conversa">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <select class="conv-cat-select hidden" id="select-pasta-conv" aria-label="Pasta da conversa" title="Mover conversa para pasta">
+              <option value="">Sem pasta</option>
+            </select>
             <select class="conv-cat-select hidden" id="select-categoria-conv" aria-label="Categoria da conversa" title="Etiquetar conversa por área">
               <option value="">Sem tag</option>
               <option value="backbone">Backbone</option>
@@ -490,12 +523,12 @@
   </div>
 
   <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
-  <script src="/static/utils.js?v=noc11"></script>
-  <script src="/static/plantao.js?v=noc11"></script>
-  <script src="/static/filtros_alertas.js?v=noc11"></script>
-  <script src="/static/alertas_feed.js?v=noc11"></script>
-  <script src="/static/usuarios.js?v=noc11"></script>
-  <script src="/static/quick_panels.js?v=noc11"></script>
-  <script src="/static/app.js?v=noc11"></script>
+  <script src="/static/utils.js?v=noc12"></script>
+  <script src="/static/plantao.js?v=noc12"></script>
+  <script src="/static/filtros_alertas.js?v=noc12"></script>
+  <script src="/static/alertas_feed.js?v=noc12"></script>
+  <script src="/static/usuarios.js?v=noc12"></script>
+  <script src="/static/quick_panels.js?v=noc12"></script>
+  <script src="/static/app.js?v=noc12"></script>
 </body>
 </html>

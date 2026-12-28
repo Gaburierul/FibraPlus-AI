@@ -2,7 +2,7 @@
 Armazenamento local em SQLite (modo WAL) para conversas do Painel de Investigação NOC.
 
 Salva histórico de sessões isoladas por ``conversa_id`` e ``dono``, mensagens,
-modelo utilizado (NVIDIA NOC ou Gemini Hydrogen/Neon para admin), ferramentas acionadas
+modelo utilizado (NVIDIA NOC ou Gemini Helium/Neon para admin), ferramentas acionadas
 e consumo de tokens em ``logs/painel_chat.sqlite3``.
 """
 from __future__ import annotations
@@ -26,6 +26,9 @@ CAMINHO_DB_PADRAO = RAIZ / "logs" / "painel_chat.sqlite3"
 
 
 CATEGORIAS_CONVERSA_VALIDAS = frozenset({"", "backbone", "ftth", "cliente", "borda", "externo"})
+CORES_PASTA_VALIDAS = frozenset({"", "azul", "verde", "vermelho", "ambar", "roxo", "grafite"})
+MAX_PASTAS_POR_USUARIO = 30
+_NAO_INFORMADO = object()
 
 _REGRAS_AUTOCATEGORIA: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = (
     (
@@ -120,6 +123,11 @@ def normalizar_categoria_conversa(valor: str | None) -> str:
     return limpo if limpo in CATEGORIAS_CONVERSA_VALIDAS else ""
 
 
+def normalizar_cor_pasta(valor: str | None) -> str:
+    limpo = (valor or "").strip().lower()
+    return limpo if limpo in CORES_PASTA_VALIDAS else ""
+
+
 class ChatStore:
     """Persistência thread-safe de conversas do painel NOC em SQLite."""
 
@@ -150,17 +158,32 @@ class ChatStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS conversas (
+                CREATE TABLE IF NOT EXISTS pastas (
                     id TEXT PRIMARY KEY,
-                    titulo TEXT NOT NULL,
-                    modelo TEXT NOT NULL,
+                    nome TEXT NOT NULL,
+                    cor TEXT NOT NULL DEFAULT '',
                     dono TEXT NOT NULL DEFAULT 'admin',
                     criada_em TEXT NOT NULL,
                     atualizada_em TEXT NOT NULL
                 )
                 """
             )
-            # Migração idempotente para bases criadas antes do controle de acesso por perfil e pin/tags.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conversas (
+                    id TEXT PRIMARY KEY,
+                    titulo TEXT NOT NULL,
+                    modelo TEXT NOT NULL,
+                    dono TEXT NOT NULL DEFAULT 'admin',
+                    fixada INTEGER NOT NULL DEFAULT 0,
+                    categoria TEXT NOT NULL DEFAULT '',
+                    pasta_id TEXT DEFAULT NULL,
+                    criada_em TEXT NOT NULL,
+                    atualizada_em TEXT NOT NULL
+                )
+                """
+            )
+            # Migração idempotente para bases criadas antes do controle de acesso por perfil, pin/tags e pastas.
             colunas = {r["name"] for r in conn.execute("PRAGMA table_info(conversas)").fetchall()}
             if "dono" not in colunas:
                 conn.execute("ALTER TABLE conversas ADD COLUMN dono TEXT NOT NULL DEFAULT 'admin'")
@@ -168,6 +191,8 @@ class ChatStore:
                 conn.execute("ALTER TABLE conversas ADD COLUMN fixada INTEGER NOT NULL DEFAULT 0")
             if "categoria" not in colunas:
                 conn.execute("ALTER TABLE conversas ADD COLUMN categoria TEXT NOT NULL DEFAULT ''")
+            if "pasta_id" not in colunas:
+                conn.execute("ALTER TABLE conversas ADD COLUMN pasta_id TEXT DEFAULT NULL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS mensagens (
@@ -188,6 +213,12 @@ class ChatStore:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_conversas_dono ON conversas(dono, atualizada_em DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conversas_pasta ON conversas(pasta_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_pastas_dono ON pastas(dono, nome)"
             )
             conn.execute(
                 """
@@ -219,14 +250,142 @@ class ChatStore:
             )
             conn.commit()
 
+    # ------------------------------------------------------------------
+    # Pastas personalizadas para organização de chats
+    # ------------------------------------------------------------------
+
+    def contar_pastas(self, dono: str) -> int:
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(
+                "SELECT COUNT(1) AS total FROM pastas WHERE dono = ?",
+                ((dono or "admin").strip() or "admin",),
+            ).fetchone()
+        return int(row["total"]) if row else 0
+
+    def criar_pasta(
+        self,
+        nome: str,
+        *,
+        dono: str = "admin",
+        cor: str = "",
+    ) -> dict[str, Any]:
+        nome_limpo = " ".join((nome or "").split())[:50].strip()
+        if not nome_limpo:
+            raise ValueError("O nome da pasta não pode estar vazio.")
+        dono_limpo = (dono or "admin").strip() or "admin"
+        cor_limpa = normalizar_cor_pasta(cor)
+        pid = f"fld_{uuid.uuid4().hex[:10]}"
+        agora = _agora_iso()
+        with self._lock, self._conectar() as conn:
+            total = conn.execute(
+                "SELECT COUNT(1) AS total FROM pastas WHERE dono = ?",
+                (dono_limpo,),
+            ).fetchone()
+            if total and int(total["total"]) >= MAX_PASTAS_POR_USUARIO:
+                raise ValueError(f"Limite máximo de {MAX_PASTAS_POR_USUARIO} pastas atingido.")
+            conn.execute(
+                "INSERT INTO pastas (id, nome, cor, dono, criada_em, atualizada_em) VALUES (?, ?, ?, ?, ?, ?)",
+                (pid, nome_limpo, cor_limpa, dono_limpo, agora, agora),
+            )
+            conn.commit()
+        return {
+            "id": pid,
+            "nome": nome_limpo,
+            "cor": cor_limpa,
+            "dono": dono_limpo,
+            "criada_em": agora,
+            "atualizada_em": agora,
+            "total_conversas": 0,
+        }
+
+    def listar_pastas(self, *, dono: str | None = None) -> list[dict[str, Any]]:
+        filtro_dono = (dono or "").strip() if dono is not None else ""
+        where_sql = "WHERE p.dono = ?" if filtro_dono else ""
+        params: list[Any] = [filtro_dono] if filtro_dono else []
+        with self._lock, self._conectar() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT p.id, p.nome, p.cor, p.dono, p.criada_em, p.atualizada_em,
+                       COUNT(c.id) AS total_conversas
+                FROM pastas p
+                LEFT JOIN conversas c ON c.pasta_id = p.id
+                {where_sql}
+                GROUP BY p.id
+                ORDER BY LOWER(p.nome) ASC, p.criada_em ASC
+                """,
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def obter_pasta(self, pasta_id: str) -> dict[str, Any] | None:
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(
+                """
+                SELECT p.id, p.nome, p.cor, p.dono, p.criada_em, p.atualizada_em,
+                       COUNT(c.id) AS total_conversas
+                FROM pastas p
+                LEFT JOIN conversas c ON c.pasta_id = p.id
+                WHERE p.id = ?
+                GROUP BY p.id
+                """,
+                (pasta_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def atualizar_pasta(
+        self,
+        pasta_id: str,
+        *,
+        nome: str | None = None,
+        cor: str | None = None,
+    ) -> dict[str, Any] | None:
+        campos: list[str] = []
+        valores: list[Any] = []
+        if nome is not None:
+            nome_limpo = " ".join(nome.split())[:50].strip()
+            if not nome_limpo:
+                raise ValueError("O nome da pasta não pode estar vazio.")
+            campos.append("nome = ?")
+            valores.append(nome_limpo)
+        if cor is not None:
+            campos.append("cor = ?")
+            valores.append(normalizar_cor_pasta(cor))
+        if not campos:
+            return self.obter_pasta(pasta_id)
+        campos.append("atualizada_em = ?")
+        valores.append(_agora_iso())
+        valores.append(pasta_id)
+        with self._lock, self._conectar() as conn:
+            cur = conn.execute(
+                f"UPDATE pastas SET {', '.join(campos)} WHERE id = ?",
+                valores,
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+        return self.obter_pasta(pasta_id)
+
+    def excluir_pasta(self, pasta_id: str) -> bool:
+        """Exclui a pasta preservando todas as conversas (desvinculadas para ``pasta_id = NULL``)."""
+        with self._lock, self._conectar() as conn:
+            conn.execute("UPDATE conversas SET pasta_id = NULL WHERE pasta_id = ?", (pasta_id,))
+            cur = conn.execute("DELETE FROM pastas WHERE id = ?", (pasta_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Conversas
+    # ------------------------------------------------------------------
+
     def criar_conversa(
         self,
         titulo: str = "Nova verificação",
-        modelo: str = "gemini-4-hydrogen",
+        modelo: str = "gemini-4-helium",
         *,
         dono: str = "admin",
         categoria: str = "",
         fixada: bool = False,
+        pasta_id: str | None = None,
     ) -> dict[str, Any]:
         cid = uuid.uuid4().hex[:12]
         agora = _agora_iso()
@@ -234,11 +393,12 @@ class ChatStore:
         dono_limpo = (dono or "admin").strip() or "admin"
         cat_limpa = normalizar_categoria_conversa(categoria)
         fix_int = 1 if fixada else 0
+        pid = (pasta_id or "").strip() or None
         with self._lock, self._conectar() as conn:
             conn.execute(
-                "INSERT INTO conversas (id, titulo, modelo, dono, fixada, categoria, criada_em, atualizada_em) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (cid, titulo_limpo, modelo, dono_limpo, fix_int, cat_limpa, agora, agora),
+                "INSERT INTO conversas (id, titulo, modelo, dono, fixada, categoria, pasta_id, criada_em, atualizada_em) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, titulo_limpo, modelo, dono_limpo, fix_int, cat_limpa, pid, agora, agora),
             )
             conn.commit()
         return {
@@ -248,6 +408,7 @@ class ChatStore:
             "dono": dono_limpo,
             "fixada": bool(fix_int),
             "categoria": cat_limpa,
+            "pasta_id": pid,
             "criada_em": agora,
             "atualizada_em": agora,
             "total_mensagens": 0,
@@ -261,11 +422,13 @@ class ChatStore:
         dono: str | None = None,
         categoria: str = "",
         somente_fixadas: bool = False,
+        pasta_id: str = "",
     ) -> list[dict[str, Any]]:
         termo = (busca or "").strip().lower()
         lim = max(1, min(limite, 200))
         filtro_dono = (dono or "").strip() if dono is not None else ""
         filtro_cat = normalizar_categoria_conversa(categoria)
+        filtro_pasta = (pasta_id or "").strip()
         conds: list[str] = []
         params: list[Any] = []
         if filtro_dono:
@@ -276,6 +439,11 @@ class ChatStore:
             params.append(filtro_cat)
         if somente_fixadas:
             conds.append("c.fixada = 1")
+        if filtro_pasta == "__sem_pasta__":
+            conds.append("(c.pasta_id IS NULL OR c.pasta_id = '')")
+        elif filtro_pasta:
+            conds.append("c.pasta_id = ?")
+            params.append(filtro_pasta)
         if termo:
             like = f"%{termo}%"
             conds.append(
@@ -288,7 +456,7 @@ class ChatStore:
         with self._lock, self._conectar() as conn:
             rows = conn.execute(
                 f"""
-                SELECT c.id, c.titulo, c.modelo, c.dono, c.fixada, c.categoria,
+                SELECT c.id, c.titulo, c.modelo, c.dono, c.fixada, c.categoria, c.pasta_id,
                        c.criada_em, c.atualizada_em,
                        COUNT(m.id) AS total_mensagens
                 FROM conversas c
@@ -305,6 +473,7 @@ class ChatStore:
             item = dict(r)
             item["fixada"] = bool(item.get("fixada"))
             item["categoria"] = str(item.get("categoria") or "")
+            item["pasta_id"] = item.get("pasta_id") or None
             saida.append(item)
         return saida
 
@@ -339,7 +508,7 @@ class ChatStore:
     def obter_conversa(self, conversa_id: str) -> dict[str, Any] | None:
         with self._lock, self._conectar() as conn:
             row = conn.execute(
-                "SELECT id, titulo, modelo, dono, fixada, categoria, criada_em, atualizada_em "
+                "SELECT id, titulo, modelo, dono, fixada, categoria, pasta_id, criada_em, atualizada_em "
                 "FROM conversas WHERE id = ?",
                 (conversa_id,),
             ).fetchone()
@@ -398,6 +567,7 @@ class ChatStore:
         dados = dict(row)
         dados["fixada"] = bool(dados.get("fixada"))
         dados["categoria"] = str(dados.get("categoria") or "")
+        dados["pasta_id"] = dados.get("pasta_id") or None
         dados["mensagens"] = mensagens
         return dados
 
@@ -409,6 +579,7 @@ class ChatStore:
         modelo: str | None = None,
         fixada: bool | None = None,
         categoria: str | None = None,
+        pasta_id: Any = _NAO_INFORMADO,
     ) -> bool:
         campos: list[str] = []
         valores: list[Any] = []
@@ -429,6 +600,10 @@ class ChatStore:
         if categoria is not None:
             campos.append("categoria = ?")
             valores.append(normalizar_categoria_conversa(categoria))
+        if pasta_id is not _NAO_INFORMADO:
+            pid = (str(pasta_id).strip() if pasta_id else "") or None
+            campos.append("pasta_id = ?")
+            valores.append(pid)
         if not campos:
             return False
         if tocar_timestamp:

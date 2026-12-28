@@ -136,8 +136,8 @@ def test_perfil_user_bloqueia_hydrogen_neon_e_rotas_admin(ambiente_auth):
     assert "topologia" not in cfg["integracoes"]
     assert "gemini" not in cfg["integracoes"]
 
-    # Bloqueio backend para modelos pagos (Hydrogen / Neon) na criação, patch e envio
-    for modelo_proibido in ("gemini-4-hydrogen", "gemini-4-neon", "hydrogen", "neon"):
+    # Bloqueio backend para modelos pagos (Helium / Hydrogen / Neon) na criação, patch e envio
+    for modelo_proibido in ("gemini-4-helium", "gemini-helium", "helium", "gemini-4-hydrogen", "gemini-4-neon", "hydrogen", "neon"):
         r_cria = cli_user.post("/api/conversas", json={"titulo": "Teste", "modelo": modelo_proibido})
         assert r_cria.status_code == 403, f"user não deveria criar conversa com {modelo_proibido}"
 
@@ -193,7 +193,7 @@ def test_perfil_admin_tem_acesso_completo(ambiente_auth):
 
     cfg = cli.get("/api/config").json()
     ids_modelos = [m["id"] for m in cfg["modelos"]]
-    assert "gemini-4-hydrogen" in ids_modelos
+    assert "gemini-4-helium" in ids_modelos
     assert "gemini-4-neon" in ids_modelos
     assert cfg["permissoes"]["modelos_pagos"] is True
     assert cli.get("/api/rapido/consumo").status_code == 200
@@ -214,6 +214,8 @@ def test_agente_user_remove_topologia_tools_restritas_e_desativa_fallback_gemini
     assert all(not eh_modelo_pago(mid) for mid in obter_modelos_disponiveis(papel="user"))
     with pytest.raises(PermissionError):
         resolver_modelo("gemini-4-neon", papel="user")
+    with pytest.raises(PermissionError):
+        resolver_modelo("helium", papel="user")
     with pytest.raises(PermissionError):
         resolver_modelo("hydrogen", papel="user")
 

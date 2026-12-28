@@ -677,13 +677,22 @@ def validar_token_sessao(token: str | None) -> SessaoUsuario | None:
 
 
 def eh_modelo_pago(modelo: str | None) -> bool:
-    """Retorna True se o identificador se referir a modelos pagos Gemini (Hydrogen/Neon)."""
+    """Retorna True se o identificador se referir a modelos pagos Gemini (Helium/Hydrogen/Neon)."""
     chave = (modelo or "").strip().lower()
     if not chave:
         return False
-    if chave in {"hydrogen", "neon", "gemini", "gemini-4-hydrogen", "gemini-4-neon"}:
+    if chave in {
+        "helium",
+        "hydrogen",
+        "neon",
+        "gemini",
+        "gemini-helium",
+        "gemini-4-helium",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+    }:
         return True
-    return chave.startswith("gemini-") or "hydrogen" in chave or "neon" in chave
+    return chave.startswith("gemini-") or "helium" in chave or "hydrogen" in chave or "neon" in chave
 
 
 def permissoes_para_papel(papel: str) -> dict[str, bool]:

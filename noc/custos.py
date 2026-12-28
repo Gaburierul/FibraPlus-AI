@@ -44,6 +44,8 @@ PRECOS_USD_POR_1M: dict[str, dict[str, float]] = {
     "gemini-3.1-flash-lite": {"in": 0.10, "out": 0.40, "cache": 0.10},
     "gemini-3.5-flash": {"in": 0.50, "out": 3.00, "cache": 0.05},
     "gemini-3.8-flash": {"in": 0.50, "out": 3.00, "cache": 0.05},
+    "gemini-4-helium": {"in": 1.50, "out": 7.50, "cache": 0.075},
+    "gemini-helium": {"in": 1.50, "out": 7.50, "cache": 0.075},
     "gemini-4-hydrogen": {"in": 1.50, "out": 7.50, "cache": 0.075},
     "gemini-4-neon": {"in": 3.00, "out": 15.00, "cache": 0.15},
     "gemini-4-argon": {"in": 2.00, "out": 12.00, "cache": 0.10},
@@ -258,7 +260,7 @@ def _carregar_eventos_chat(chat_db_path: Path) -> list[dict[str, Any]]:
         itens.append({
             "dt": dt,
             "fonte": "painel",
-            "modelo": str(modelo or "gemini-4-hydrogen").strip(),
+            "modelo": str(modelo or "gemini-4-helium").strip(),
             "tokens": tok,
         })
     return itens

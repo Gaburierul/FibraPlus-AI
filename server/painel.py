@@ -225,10 +225,21 @@ class AtualizarUsuarioReq(BaseModel):
     nova_senha: str | None = Field(default=None, max_length=128)
 
 
+class NovaPastaReq(BaseModel):
+    nome: str = Field(..., min_length=1, max_length=50)
+    cor: str = Field(default="", max_length=20)
+
+
+class AtualizarPastaReq(BaseModel):
+    nome: str | None = Field(default=None, min_length=1, max_length=50)
+    cor: str | None = Field(default=None, max_length=20)
+
+
 class NovaConversaReq(BaseModel):
     titulo: str = Field(default="Nova verificação", max_length=100)
     modelo: str | None = Field(default=None, max_length=120)
     categoria: str = Field(default="", max_length=32)
+    pasta_id: str | None = Field(default=None, max_length=64)
 
 
 class AtualizarConversaReq(BaseModel):
@@ -236,6 +247,7 @@ class AtualizarConversaReq(BaseModel):
     modelo: str | None = Field(default=None, max_length=120)
     fixada: bool | None = None
     categoria: str | None = Field(default=None, max_length=32)
+    pasta_id: str | None = Field(default=None, max_length=64)
 
 
 class NovaMensagemReq(BaseModel):
@@ -332,7 +344,7 @@ def _resolver_modelo_com_rbac(modelo_solicitado: str | None, sessao: SessaoUsuar
     if not sessao.eh_admin and eh_modelo_pago(modelo_solicitado):
         raise HTTPException(
             status_code=403,
-            detail="Os modelos Gemini Hydrogen e Neon são exclusivos do perfil administrador.",
+            detail="Os modelos Gemini Helium e Neon são exclusivos do perfil administrador.",
         )
     try:
         return resolver_modelo(modelo_solicitado, papel=sessao.papel)
@@ -585,6 +597,74 @@ async def obter_config(sessao: SessaoUsuario = DEP_AUTENTICADO) -> dict[str, Any
 
 
 # ---------------------------------------------------------------------------
+# Pastas Personalizadas (SQLite local — isoladas por usuário)
+# ---------------------------------------------------------------------------
+
+def _verificar_dono_pasta(pasta: dict[str, Any] | None, sessao: SessaoUsuario) -> dict[str, Any]:
+    if pasta is None:
+        raise HTTPException(status_code=404, detail="Pasta não encontrada.")
+    if not sessao.eh_admin and (pasta.get("dono") or "admin") != sessao.usuario:
+        raise HTTPException(status_code=403, detail="Acesso negado a esta pasta.")
+    return pasta
+
+
+def _validar_pasta_destino(pasta_id: str | None, sessao: SessaoUsuario) -> str | None:
+    limpo = (pasta_id or "").strip()
+    if not limpo:
+        return None
+    pasta = store.obter_pasta(limpo)
+    _verificar_dono_pasta(pasta, sessao)
+    return limpo
+
+
+@app.get("/api/pastas")
+async def listar_pastas(
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> dict[str, Any]:
+    filtro_dono = None if sessao.eh_admin else sessao.usuario
+    return {"pastas": store.listar_pastas(dono=filtro_dono)}
+
+
+@app.post("/api/pastas", status_code=201)
+async def criar_pasta(
+    req: NovaPastaReq,
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> dict[str, Any]:
+    try:
+        pasta = store.criar_pasta(req.nome, dono=sessao.usuario, cor=req.cor)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"pasta": pasta}
+
+
+@app.patch("/api/pastas/{pasta_id}")
+async def atualizar_pasta(
+    pasta_id: str,
+    req: AtualizarPastaReq,
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> dict[str, Any]:
+    _verificar_dono_pasta(store.obter_pasta(pasta_id), sessao)
+    try:
+        atualizada = store.atualizar_pasta(pasta_id, nome=req.nome, cor=req.cor)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if atualizada is None:
+        raise HTTPException(status_code=404, detail="Pasta não encontrada.")
+    return {"pasta": atualizada}
+
+
+@app.delete("/api/pastas/{pasta_id}")
+async def excluir_pasta(
+    pasta_id: str,
+    sessao: SessaoUsuario = DEP_AUTENTICADO,
+) -> dict[str, Any]:
+    _verificar_dono_pasta(store.obter_pasta(pasta_id), sessao)
+    if not store.excluir_pasta(pasta_id):
+        raise HTTPException(status_code=404, detail="Pasta não encontrada.")
+    return {"ok": True, "id": pasta_id}
+
+
+# ---------------------------------------------------------------------------
 # Conversas (SQLite local — isoladas por usuário)
 # ---------------------------------------------------------------------------
 
@@ -593,6 +673,7 @@ async def listar_conversas(
     busca: str = Query(default="", max_length=120),
     categoria: str = Query(default="", max_length=32),
     somente_fixadas: bool = Query(default=False),
+    pasta_id: str = Query(default="", max_length=64),
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ) -> dict[str, Any]:
     filtro_dono = None if sessao.eh_admin else sessao.usuario
@@ -602,6 +683,7 @@ async def listar_conversas(
         dono=filtro_dono,
         categoria=categoria,
         somente_fixadas=somente_fixadas,
+        pasta_id=pasta_id,
     )
     for c in conversas:
         c["em_andamento"] = c.get("id") in em_andamento
@@ -614,11 +696,13 @@ async def criar_conversa(
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ) -> dict[str, Any]:
     model_id, _ = _resolver_modelo_com_rbac(req.modelo, sessao)
+    pid = _validar_pasta_destino(req.pasta_id, sessao)
     return store.criar_conversa(
         titulo=req.titulo,
         modelo=model_id,
         dono=sessao.usuario,
         categoria=req.categoria,
+        pasta_id=pid,
     )
 
 
@@ -646,13 +730,15 @@ async def atualizar_conversa(
 ) -> dict[str, Any]:
     _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
     modelo_validado = _resolver_modelo_com_rbac(req.modelo, sessao)[0] if req.modelo else None
-    atualizou = store.atualizar_conversa(
-        conversa_id,
-        titulo=req.titulo,
-        modelo=modelo_validado,
-        fixada=req.fixada,
-        categoria=req.categoria,
-    )
+    kwargs_upd: dict[str, Any] = {
+        "titulo": req.titulo,
+        "modelo": modelo_validado,
+        "fixada": req.fixada,
+        "categoria": req.categoria,
+    }
+    if "pasta_id" in req.model_fields_set:
+        kwargs_upd["pasta_id"] = _validar_pasta_destino(req.pasta_id, sessao)
+    atualizou = store.atualizar_conversa(conversa_id, **kwargs_upd)
     if not atualizou:
         raise HTTPException(status_code=404, detail="Conversa não encontrada.")
     conv = store.obter_conversa(conversa_id)
@@ -875,7 +961,7 @@ async def excluir_anexo_pendente_chat(
 
 
 # ---------------------------------------------------------------------------
-# Chat Investigativo em Segundo Plano + Streaming SSE (NVIDIA NOC / Admin: Hydrogen & Neon)
+# Chat Investigativo em Segundo Plano + Streaming SSE (NVIDIA NOC / Admin: Helium & Neon)
 # ---------------------------------------------------------------------------
 
 def _gerar_titulo_automatico(texto: str) -> str:

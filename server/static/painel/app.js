@@ -7,6 +7,10 @@
     modelo: "",
     modelos: [],
     conversas: [],
+    pastas: [],
+    filtroPastaId: "",
+    pastaEditandoId: null,
+    pastaCorSelecionada: "azul",
     streaming: false,
     viewerAbortCtrl: null,
     bgPollTimer: null,
@@ -69,8 +73,16 @@
     btnNovaConversa: document.getElementById("btn-nova-conversa"),
     btnExportarMd: document.getElementById("btn-exportar-md"),
     btnImprimirPdf: document.getElementById("btn-imprimir-pdf"),
+    btnRenomearConv: document.getElementById("btn-renomear-conv"),
+    selectPastaConv: document.getElementById("select-pasta-conv"),
     selectCategoriaConv: document.getElementById("select-categoria-conv"),
     filtroCategoriaConv: document.getElementById("filtro-categoria-conv"),
+    btnNovaPasta: document.getElementById("btn-nova-pasta"),
+    formPastaInline: document.getElementById("form-pasta-inline"),
+    inputNomePasta: document.getElementById("input-nome-pasta"),
+    folderColorPicker: document.getElementById("folder-color-picker"),
+    btnCancelarPasta: document.getElementById("btn-cancelar-pasta"),
+    listaPastas: document.getElementById("lista-pastas"),
     slashMenu: document.getElementById("slash-menu"),
     btnTema: document.getElementById("btn-tema"),
     btnPaleta: document.getElementById("btn-paleta"),
@@ -351,6 +363,7 @@
       ocultarTelaLogin();
       aplicarPermissoesInterface();
       await carregarConfig();
+      await carregarPastas();
       await carregarConversas();
       await restaurarConversaInicial();
       if (temPermissao("consumo")) {
@@ -371,9 +384,15 @@
     limparAnexosPendentes({ removerNoServidor: false });
     salvarConversaAtivaStorage(null);
     state.conversas = [];
+    state.pastas = [];
+    state.filtroPastaId = "";
     state.modelos = [];
     state.modelo = "";
     el.listaConversas.innerHTML = "";
+    if (el.listaPastas) el.listaPastas.innerHTML = "";
+    if (el.selectPastaConv) el.selectPastaConv.classList.add("hidden");
+    if (el.selectCategoriaConv) el.selectCategoriaConv.classList.add("hidden");
+    if (el.btnRenomearConv) el.btnRenomearConv.classList.add("hidden");
     el.historyCount.textContent = "0";
     el.messagesContainer.innerHTML = "";
     el.emptyState.classList.remove("hidden");
@@ -518,6 +537,261 @@
     }
   }
 
+  /* ---------------------------------------------------------------------- */
+  /* Pastas Personalizadas & Renomeação Livre de Chats                      */
+  /* ---------------------------------------------------------------------- */
+
+  const CORES_PASTA_HEX = {
+    azul: "#0b65da",
+    verde: "#047857",
+    vermelho: "#be123c",
+    ambar: "#c2410c",
+    roxo: "#6d28d9",
+    grafite: "#475569",
+  };
+
+  function corHexPasta(cor) {
+    return CORES_PASTA_HEX[String(cor || "").toLowerCase()] || CORES_PASTA_HEX.azul;
+  }
+
+  function atualizarSelectPastas(pastaSelecionada = null) {
+    if (!el.selectPastaConv) return;
+    const valorAtual = pastaSelecionada !== null ? (pastaSelecionada || "") : el.selectPastaConv.value;
+    const opts = ['<option value="">Sem pasta</option>'];
+    (state.pastas || []).forEach((p) => {
+      opts.push(`<option value="${esc(p.id)}">${esc(p.nome)}</option>`);
+    });
+    el.selectPastaConv.innerHTML = opts.join("");
+    el.selectPastaConv.value = valorAtual && (state.pastas || []).some((p) => p.id === valorAtual) ? valorAtual : "";
+  }
+
+  function renderListaPastas() {
+    if (!el.listaPastas) return;
+    const pastas = state.pastas || [];
+    atualizarSelectPastas();
+    if (!pastas.length) {
+      el.listaPastas.innerHTML =
+        `<li style="padding:3px 6px;font-size:11.5px;color:var(--text-muted);">Crie pastas para agrupar seus chats.</li>`;
+      return;
+    }
+    const itens = [
+      `<li class="folder-item ${state.filtroPastaId === "" ? "active" : ""}" data-folder-filter="">
+        <div class="folder-item-left">
+          <span class="folder-dot" style="background:var(--text-muted);"></span>
+          <span class="folder-name">Todas as pastas</span>
+        </div>
+      </li>`,
+      `<li class="folder-item ${state.filtroPastaId === "__sem_pasta__" ? "active" : ""}" data-folder-filter="__sem_pasta__" data-drop-folder="">
+        <div class="folder-item-left">
+          <span class="folder-dot" style="background:var(--border-strong);"></span>
+          <span class="folder-name">Sem pasta</span>
+        </div>
+      </li>`,
+    ];
+    pastas.forEach((p) => {
+      itens.push(`
+        <li class="folder-item ${state.filtroPastaId === p.id ? "active" : ""}" data-folder-filter="${esc(p.id)}" data-drop-folder="${esc(p.id)}">
+          <div class="folder-item-left">
+            <span class="folder-dot" style="background:${corHexPasta(p.cor)};"></span>
+            <span class="folder-name" title="${esc(p.nome)}">${esc(p.nome)}</span>
+          </div>
+          <div class="folder-item-right">
+            <span class="folder-count">${esc(p.total_conversas ?? 0)}</span>
+            <button class="folder-act-btn" data-folder-edit="${esc(p.id)}" type="button" title="Renomear pasta" aria-label="Renomear pasta">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <button class="folder-act-btn danger" data-folder-del="${esc(p.id)}" type="button" title="Excluir pasta (mantém os chats)" aria-label="Excluir pasta">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
+        </li>`);
+    });
+    el.listaPastas.innerHTML = itens.join("");
+  }
+
+  async function carregarPastas() {
+    try {
+      const resp = await fetch("/api/pastas");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      state.pastas = data.pastas || [];
+      if (state.filtroPastaId && state.filtroPastaId !== "__sem_pasta__" && !state.pastas.some((p) => p.id === state.filtroPastaId)) {
+        state.filtroPastaId = "";
+      }
+      renderListaPastas();
+    } catch (_) {
+      // Silencioso
+    }
+  }
+
+  function definirCorEditorPasta(cor) {
+    state.pastaCorSelecionada = CORES_PASTA_HEX[cor] ? cor : "azul";
+    if (!el.folderColorPicker) return;
+    el.folderColorPicker.querySelectorAll("[data-fcor]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.fcor === state.pastaCorSelecionada);
+    });
+  }
+
+  function abrirEditorPasta(pasta = null) {
+    if (!el.formPastaInline || !el.inputNomePasta) return;
+    state.pastaEditandoId = pasta ? pasta.id : null;
+    el.inputNomePasta.value = pasta ? pasta.nome || "" : "";
+    definirCorEditorPasta(pasta && pasta.cor ? pasta.cor : "azul");
+    el.formPastaInline.classList.remove("hidden");
+    el.inputNomePasta.focus();
+    el.inputNomePasta.select();
+  }
+
+  function fecharEditorPasta() {
+    state.pastaEditandoId = null;
+    if (el.formPastaInline) el.formPastaInline.classList.add("hidden");
+    if (el.inputNomePasta) el.inputNomePasta.value = "";
+  }
+
+  async function salvarPastaEditor(e) {
+    if (e) e.preventDefault();
+    const nome = (el.inputNomePasta ? el.inputNomePasta.value : "").trim();
+    if (!nome) return;
+    const isEdit = Boolean(state.pastaEditandoId);
+    const url = isEdit ? `/api/pastas/${encodeURIComponent(state.pastaEditandoId)}` : "/api/pastas";
+    const resp = await fetch(url, {
+      method: isEdit ? "PATCH" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nome, cor: state.pastaCorSelecionada }),
+    });
+    if (!resp.ok) return;
+    fecharEditorPasta();
+    await carregarPastas();
+    renderListaConversas();
+  }
+
+  async function excluirPasta(pastaId) {
+    const pasta = (state.pastas || []).find((p) => p.id === pastaId);
+    const nome = pasta ? pasta.nome : "esta pasta";
+    if (!window.confirm(`Excluir a pasta "${nome}"?\nOs chats dentro dela serão preservados em "Sem pasta".`)) {
+      return;
+    }
+    const resp = await fetch(`/api/pastas/${encodeURIComponent(pastaId)}`, { method: "DELETE" });
+    if (!resp.ok) return;
+    if (state.filtroPastaId === pastaId) state.filtroPastaId = "";
+    await carregarPastas();
+    await carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+    if (el.selectPastaConv && el.selectPastaConv.value === pastaId) {
+      el.selectPastaConv.value = "";
+    }
+  }
+
+  async function moverConversaParaPasta(conversaId, pastaId) {
+    if (!conversaId) return;
+    const destino = pastaId ? String(pastaId).trim() : null;
+    const resp = await fetch(`/api/conversas/${encodeURIComponent(conversaId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pasta_id: destino }),
+    });
+    if (!resp.ok) return;
+    if (state.conversaId === conversaId && el.selectPastaConv) {
+      el.selectPastaConv.value = destino || "";
+    }
+    await carregarPastas();
+    await carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+  }
+
+  async function renomearConversa(conversaId, novoTitulo) {
+    const limpo = String(novoTitulo || "").replace(/\s+/g, " ").trim().slice(0, 100);
+    if (!conversaId || !limpo) return false;
+    const resp = await fetch(`/api/conversas/${encodeURIComponent(conversaId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ titulo: limpo }),
+    });
+    if (!resp.ok) return false;
+    const alvo = (state.conversas || []).find((c) => c.id === conversaId);
+    if (alvo) alvo.titulo = limpo;
+    if (state.conversaId === conversaId && el.tituloAtivo) {
+      el.tituloAtivo.textContent = limpo;
+    }
+    renderListaConversas();
+    return true;
+  }
+
+  function iniciarRenomeacaoNaSidebar(conversaId, itemEl) {
+    const titleSpan = itemEl && itemEl.querySelector(".conv-title");
+    if (!titleSpan || itemEl.querySelector(".conv-rename-input")) return;
+    const original = titleSpan.textContent || "";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "conv-rename-input";
+    inp.maxLength = 100;
+    inp.value = original;
+    titleSpan.replaceWith(inp);
+    inp.focus();
+    inp.select();
+    let finalizado = false;
+    const concluir = async (salvar) => {
+      if (finalizado) return;
+      finalizado = true;
+      const val = inp.value.trim();
+      if (salvar && val && val !== original) {
+        await renomearConversa(conversaId, val);
+      } else {
+        renderListaConversas();
+      }
+    };
+    inp.addEventListener("click", (e) => e.stopPropagation());
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        concluir(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        concluir(false);
+      }
+    });
+    inp.addEventListener("blur", () => concluir(true));
+  }
+
+  function iniciarRenomeacaoNoCabecalho() {
+    if (!state.conversaId || !el.tituloAtivo) return;
+    const parent = el.tituloAtivo.parentElement;
+    if (!parent || parent.querySelector(".topbar-rename-input")) return;
+    const original = el.tituloAtivo.textContent || "";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "topbar-rename-input";
+    inp.maxLength = 100;
+    inp.value = original;
+    el.tituloAtivo.classList.add("hidden");
+    parent.insertBefore(inp, el.tituloAtivo);
+    inp.focus();
+    inp.select();
+    let finalizado = false;
+    const concluir = async (salvar) => {
+      if (finalizado) return;
+      finalizado = true;
+      const val = inp.value.trim();
+      inp.remove();
+      el.tituloAtivo.classList.remove("hidden");
+      if (salvar && val && val !== original) {
+        await renomearConversa(state.conversaId, val);
+      }
+    };
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        concluir(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        concluir(false);
+      }
+    });
+    inp.addEventListener("blur", () => concluir(true));
+  }
+
   async function carregarConversas(busca = "") {
     const qs = new URLSearchParams();
     if (busca && busca.trim()) qs.set("busca", busca.trim());
@@ -525,6 +799,9 @@
       qs.set("somente_fixadas", "true");
     } else if (state.filtroCategoria) {
       qs.set("categoria", state.filtroCategoria);
+    }
+    if (state.filtroPastaId) {
+      qs.set("pasta_id", state.filtroPastaId);
     }
     const url = qs.toString() ? `/api/conversas?${qs.toString()}` : "/api/conversas";
     const resp = await fetch(url);
@@ -594,21 +871,33 @@
         `<li style="padding:10px 6px;font-size:12px;color:var(--text-muted);">Nenhuma verificação para este filtro.</li>`;
       return;
     }
+    const mapaPastas = new Map((state.pastas || []).map((p) => [p.id, p]));
     el.listaConversas.innerHTML = state.conversas
       .map((c) => {
         const catRotulo = rotuloCategoria(c.categoria);
         const catBadge = catRotulo ? `<span class="conv-cat-badge">${esc(catRotulo)}</span>` : "";
+        const pastaObj = c.pasta_id ? mapaPastas.get(c.pasta_id) : null;
+        const pastaBadge =
+          pastaObj && !state.filtroPastaId
+            ? `<span class="conv-folder-badge" title="Pasta: ${esc(pastaObj.nome)}"><span class="folder-dot" style="width:6px;height:6px;background:${corHexPasta(pastaObj.cor)};"></span>${esc(pastaObj.nome)}</span>`
+            : "";
         const fixada = Boolean(c.fixada);
         return `
-      <li class="conv-item ${c.id === state.conversaId ? "active" : ""} ${c.em_andamento ? "running" : ""} ${fixada ? "pinned" : ""}" data-id="${esc(c.id)}">
+      <li class="conv-item ${c.id === state.conversaId ? "active" : ""} ${c.em_andamento ? "running" : ""} ${fixada ? "pinned" : ""}" data-id="${esc(c.id)}" draggable="true">
         <div class="conv-info">
           <span class="conv-title" title="${esc(c.titulo)}">${esc(c.titulo)}</span>
           <span class="conv-meta">
+            ${pastaBadge}
             ${catBadge}
             ${c.em_andamento ? `<span class="conv-running-pill"><span class="conv-running-dot"></span>Processando</span>` : `<span>${esc(nomeModeloCurto(c.modelo))}</span><span>·</span><span>${esc(fmtDataCurta(c.atualizada_em))}</span>`}
           </span>
         </div>
         <div class="conv-actions">
+          <button class="conv-pin" data-rename="${esc(c.id)}" type="button" title="Renomear conversa" aria-label="Renomear conversa">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
           <button class="conv-pin ${fixada ? "pinned" : ""}" data-pin="${esc(c.id)}" type="button" title="${fixada ? "Desafixar conversa" : "Fixar conversa no topo"}" aria-label="${fixada ? "Desafixar conversa" : "Fixar conversa"}">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="${fixada ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2">
               <path d="M12 17v5M9 3h6l1 7 3 2v2H5v-2l3-2 1-7z" stroke-linecap="round" stroke-linejoin="round" />
@@ -642,6 +931,11 @@
     state.conversaId = conv.id;
     salvarConversaAtivaStorage(conv.id);
     el.tituloAtivo.textContent = conv.titulo || "Verificação NOC";
+    if (el.btnRenomearConv) el.btnRenomearConv.classList.remove("hidden");
+    if (el.selectPastaConv) {
+      atualizarSelectPastas(conv.pasta_id || "");
+      el.selectPastaConv.classList.remove("hidden");
+    }
     if (el.selectCategoriaConv) {
       el.selectCategoriaConv.value = conv.categoria || "";
       el.selectCategoriaConv.classList.remove("hidden");
@@ -675,6 +969,8 @@
     if (el.btnExportarMd) el.btnExportarMd.classList.toggle("hidden", !temMsgs);
     if (el.btnImprimirPdf) el.btnImprimirPdf.classList.toggle("hidden", !temMsgs);
     if (el.selectCategoriaConv) el.selectCategoriaConv.classList.toggle("hidden", !state.conversaId);
+    if (el.selectPastaConv) el.selectPastaConv.classList.toggle("hidden", !state.conversaId);
+    if (el.btnRenomearConv) el.btnRenomearConv.classList.toggle("hidden", !state.conversaId);
   }
 
   function imprimirConversaPdf() {
@@ -763,6 +1059,11 @@
       el.selectCategoriaConv.value = "";
       el.selectCategoriaConv.classList.add("hidden");
     }
+    if (el.selectPastaConv) {
+      el.selectPastaConv.value = "";
+      el.selectPastaConv.classList.add("hidden");
+    }
+    if (el.btnRenomearConv) el.btnRenomearConv.classList.add("hidden");
     el.messagesContainer.innerHTML = "";
     el.emptyState.classList.remove("hidden");
     renderListaConversas();
@@ -777,6 +1078,7 @@
     if (state.conversaId === conversaId) {
       novaVerificacao();
     }
+    await carregarPastas();
     await carregarConversas(el.buscaConversas.value);
   }
 
@@ -958,10 +1260,12 @@
     if (state.conversaId) return state.conversaId;
     if (state.criacaoConversaPromise) return state.criacaoConversaPromise;
     state.criacaoConversaPromise = (async () => {
+      const pastaInicial =
+        state.filtroPastaId && state.filtroPastaId !== "__sem_pasta__" ? state.filtroPastaId : null;
       const respCria = await fetch("/api/conversas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ titulo: "Nova verificação", modelo: state.modelo }),
+        body: JSON.stringify({ titulo: "Nova verificação", modelo: state.modelo, pasta_id: pastaInicial }),
       });
       if (respCria.status === 401) {
         exibirTelaLogin("Sessão expirada. Faça login novamente.");
@@ -1825,10 +2129,12 @@
       const tituloPrev = gerarTituloPreview(
         textoDigitado || (anexosSnapshot[0] ? `Análise de ${anexosSnapshot[0].nome_original}` : pergunta)
       );
+      const pastaInicial =
+        state.filtroPastaId && state.filtroPastaId !== "__sem_pasta__" ? state.filtroPastaId : null;
       const respCria = await fetch("/api/conversas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ titulo: tituloPrev, modelo: state.modelo }),
+        body: JSON.stringify({ titulo: tituloPrev, modelo: state.modelo, pasta_id: pastaInicial }),
       });
       if (respCria.status === 401) {
         exibirTelaLogin("Sessão expirada. Faça login novamente.");
@@ -1839,10 +2145,16 @@
       state.conversaId = nova.id;
       salvarConversaAtivaStorage(nova.id);
       el.tituloAtivo.textContent = nova.titulo || tituloPrev;
+      if (el.btnRenomearConv) el.btnRenomearConv.classList.remove("hidden");
+      if (el.selectPastaConv) {
+        atualizarSelectPastas(nova.pasta_id || "");
+        el.selectPastaConv.classList.remove("hidden");
+      }
       if (el.selectCategoriaConv) {
         el.selectCategoriaConv.value = nova.categoria || "";
         el.selectCategoriaConv.classList.remove("hidden");
       }
+      if (pastaInicial) carregarPastas();
       state.conversas = [
         { ...nova, em_andamento: true },
         ...(state.conversas || []).filter((c) => c.id !== nova.id),
@@ -1978,6 +2290,72 @@
   });
   if (el.btnExportarMd) el.btnExportarMd.addEventListener("click", exportarConversaMarkdown);
   if (el.btnImprimirPdf) el.btnImprimirPdf.addEventListener("click", imprimirConversaPdf);
+  if (el.btnRenomearConv) el.btnRenomearConv.addEventListener("click", iniciarRenomeacaoNoCabecalho);
+  if (el.tituloAtivo) el.tituloAtivo.addEventListener("dblclick", iniciarRenomeacaoNoCabecalho);
+  if (el.selectPastaConv) {
+    el.selectPastaConv.addEventListener("change", () =>
+      moverConversaParaPasta(state.conversaId, el.selectPastaConv.value)
+    );
+  }
+  if (el.btnNovaPasta) {
+    el.btnNovaPasta.addEventListener("click", () => abrirEditorPasta(null));
+  }
+  if (el.btnCancelarPasta) {
+    el.btnCancelarPasta.addEventListener("click", fecharEditorPasta);
+  }
+  if (el.formPastaInline) {
+    el.formPastaInline.addEventListener("submit", salvarPastaEditor);
+  }
+  if (el.folderColorPicker) {
+    el.folderColorPicker.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-fcor]");
+      if (btn) definirCorEditorPasta(btn.dataset.fcor);
+    });
+  }
+  if (el.listaPastas) {
+    el.listaPastas.addEventListener("click", (e) => {
+      const editBtn = e.target.closest("[data-folder-edit]");
+      if (editBtn) {
+        e.stopPropagation();
+        const pasta = (state.pastas || []).find((p) => p.id === editBtn.dataset.folderEdit);
+        if (pasta) abrirEditorPasta(pasta);
+        return;
+      }
+      const delBtn = e.target.closest("[data-folder-del]");
+      if (delBtn) {
+        e.stopPropagation();
+        excluirPasta(delBtn.dataset.folderDel);
+        return;
+      }
+      const item = e.target.closest("[data-folder-filter]");
+      if (item) {
+        state.filtroPastaId = item.dataset.folderFilter || "";
+        renderListaPastas();
+        carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+      }
+    });
+    el.listaPastas.addEventListener("dragover", (e) => {
+      const target = e.target.closest("[data-drop-folder]");
+      if (!target) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      target.classList.add("drop-target");
+    });
+    el.listaPastas.addEventListener("dragleave", (e) => {
+      const target = e.target.closest("[data-drop-folder]");
+      if (target) target.classList.remove("drop-target");
+    });
+    el.listaPastas.addEventListener("drop", (e) => {
+      const target = e.target.closest("[data-drop-folder]");
+      if (!target) return;
+      e.preventDefault();
+      target.classList.remove("drop-target");
+      const cid = e.dataTransfer.getData("text/noc-conversa-id");
+      if (cid) {
+        moverConversaParaPasta(cid, target.dataset.dropFolder || "");
+      }
+    });
+  }
   if (el.selectCategoriaConv) {
     el.selectCategoriaConv.addEventListener("change", () =>
       atualizarCategoriaConversaAtiva(el.selectCategoriaConv.value)
@@ -2034,6 +2412,12 @@
   });
 
   el.listaConversas.addEventListener("click", (e) => {
+    const renBtn = e.target.closest("[data-rename]");
+    if (renBtn) {
+      e.stopPropagation();
+      iniciarRenomeacaoNaSidebar(renBtn.dataset.rename, renBtn.closest(".conv-item"));
+      return;
+    }
     const pinBtn = e.target.closest("[data-pin]");
     if (pinBtn) {
       e.stopPropagation();
@@ -2049,6 +2433,21 @@
     const item = e.target.closest(".conv-item");
     if (item && item.dataset.id) {
       abrirConversa(item.dataset.id);
+    }
+  });
+
+  el.listaConversas.addEventListener("dragstart", (e) => {
+    const item = e.target.closest(".conv-item");
+    if (!item || !item.dataset.id) return;
+    e.dataTransfer.setData("text/noc-conversa-id", item.dataset.id);
+    e.dataTransfer.effectAllowed = "move";
+    item.classList.add("dragging");
+  });
+  el.listaConversas.addEventListener("dragend", (e) => {
+    const item = e.target.closest(".conv-item");
+    if (item) item.classList.remove("dragging");
+    if (el.listaPastas) {
+      el.listaPastas.querySelectorAll(".drop-target").forEach((n) => n.classList.remove("drop-target"));
     }
   });
 
@@ -2286,6 +2685,7 @@
         ocultarTelaLogin();
         aplicarPermissoesInterface();
         await carregarConfig();
+        await carregarPastas();
         await carregarConversas();
         await restaurarConversaInicial();
         if (temPermissao("consumo")) carregarResumoConsumoBarra();

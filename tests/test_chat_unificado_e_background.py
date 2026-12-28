@@ -48,10 +48,10 @@ def test_ia_unificada_nvidia_sem_divisao_rapido_profundo(monkeypatch):
     cat_user = agente_investigacao.obter_modelos_disponiveis(papel="user")
     assert list(cat_user.keys()) == [modelo_unico]
 
-    # Perfil admin recebe a IA unificada NVIDIA como padrão + bônus Hydrogen/Neon
+    # Perfil admin recebe a IA unificada NVIDIA como padrão + bônus Helium/Neon
     cat_admin = agente_investigacao.obter_modelos_disponiveis(papel="admin")
     assert agente_investigacao.modelo_chat_padrao_ativo(papel="admin") == modelo_unico
-    assert list(cat_admin.keys()) == [modelo_unico, "gemini-4-hydrogen", "gemini-4-neon"]
+    assert list(cat_admin.keys()) == [modelo_unico, "gemini-4-helium", "gemini-4-neon"]
 
     # Aliases antigos continuam resolvendo limpo para a IA unificada (compatibilidade)
     for alias in (
