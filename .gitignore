@@ -1,0 +1,38 @@
+# Ambiente virtual
+.venv/
+
+# Variáveis de ambiente (NUNCA commitar)
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+
+# Python e caches de testes/lint
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDEs
+.vscode/
+.idea/
+
+# Binários locais
+ngrok.exe
+
+# Logs, bancos locais e documentos confidenciais de topologia/plantão
+logs/
+scratch/
+docs/relatorios/
+docs/topologia/
+*conhecimento*.md
+
+# Scripts exploratórios locais; ferramentas reutilizáveis devem ficar em scripts/
+/analyze_*.py
+/check_*.py
+/search_*.py
+/update_webhook.py

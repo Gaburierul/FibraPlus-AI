@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="light" data-palette="azul">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0a1428" />
+  <title>AI NOC — Painel de Investigação</title>
+  <link rel="icon" type="image/svg+xml" href="/api/brand/favicon.svg" />
+  <link rel="shortcut icon" type="image/svg+xml" href="/favicon.ico" />
+  <link rel="stylesheet" href="/static/styles.css?v=noc9" />
+  <script src="/static/theme_init.js?v=noc9"></script>
+</head>
+<body>
+  <!-- Overlay de Autenticação (User vs Admin) -->
+  <div class="auth-overlay hidden" id="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark auth-mark" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+            <text data-brand-monogram x="14.5" y="21.5" text-anchor="middle" fill="currentColor" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14" font-weight="800" letter-spacing="-0.6">AN</text>
+            <circle cx="25.8" cy="22.4" r="2.4" fill="var(--cyan)" />
+          </svg>
+        </div>
+        <div>
+          <h1 id="auth-title">AI NOC</h1>
+          <p class="auth-sub">Painel Operacional · Autenticação necessária</p>
+        </div>
+      </div>
+
+      <form class="auth-form" id="form-login" autocomplete="on">
+        <label class="auth-field">
+          <span>Usuário</span>
+          <input id="auth-usuario" name="username" type="text" autocomplete="username" placeholder="Digite seu usuário" required />
+        </label>
+        <label class="auth-field">
+          <span>Senha</span>
+          <input id="auth-senha" name="password" type="password" autocomplete="current-password" placeholder="Digite sua senha" required />
+        </label>
+        <div class="error-banner hidden" id="auth-erro" role="alert"></div>
+        <button class="btn-primary auth-submit" id="btn-auth-entrar" type="submit">Entrar no painel</button>
+      </form>
+      <p class="auth-foot">Acesso controlado por perfil (Operacional / Administrador).</p>
+    </div>
+  </div>
+
+  <!-- Modal de Alteração da Própria Senha -->
+  <div class="auth-overlay hidden" id="senha-modal" role="dialog" aria-modal="true" aria-labelledby="senha-modal-title">
+    <div class="auth-card">
+      <div class="auth-brand" style="margin-bottom:14px;">
+        <div>
+          <h1 id="senha-modal-title" style="font-size:17px;">Alterar minha senha</h1>
+          <p class="auth-sub">A alteração encerra automaticamente outras sessões antigas.</p>
+        </div>
+      </div>
+      <form class="auth-form" id="form-alterar-senha" autocomplete="off">
+        <label class="auth-field">
+          <span>Senha atual</span>
+          <input id="senha-atual" type="password" autocomplete="current-password" required />
+        </label>
+        <label class="auth-field">
+          <span>Nova senha (mín. 8 caracteres)</span>
+          <input id="senha-nova" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <label class="auth-field">
+          <span>Confirmar nova senha</span>
+          <input id="senha-confirma" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <div class="error-banner hidden" id="senha-modal-erro" role="alert"></div>
+        <div class="usr-ok-banner hidden" id="senha-modal-ok" role="status"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+          <button class="btn-secondary btn-sm" id="btn-fechar-senha-modal" type="button">Cancelar</button>
+          <button class="btn-primary btn-sm" id="btn-salvar-senha" type="submit">Salvar senha</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Barra Lateral -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
+              <text data-brand-monogram x="14.5" y="21.5" text-anchor="middle" fill="currentColor" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14" font-weight="800" letter-spacing="-0.6">AN</text>
+              <circle cx="25.8" cy="22.4" r="2.4" fill="var(--cyan)" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-title" id="brand-title">AI NOC</span>
+            <span class="brand-sub" id="brand-sub">Operação · Somente leitura</span>
+          </div>
+        </div>
+        <button class="btn-primary btn-new-chat" id="btn-nova-conversa" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+          </svg>
+          <span>Nova verificação</span>
+        </button>
+      </div>
+
+      <!-- Consultas Rápidas organizadas por serviço (0 tokens de IA) -->
+      <section class="sidebar-section">
+        <div class="section-label">
+          <span>Consultas rápidas</span>
+          <span class="tag-zero-ia" title="Consultas diretas às APIs, sem consumo de tokens de IA">0 tokens</span>
+        </div>
+
+        <div class="quick-service-tabs" role="tablist" aria-label="Serviços de consulta rápida">
+          <button class="quick-tab-btn active" data-qtab="noc" type="button" role="tab" aria-selected="true">NOC</button>
+          <button class="quick-tab-btn" data-qtab="ftth" type="button" role="tab" aria-selected="false">FTTH</button>
+          <button class="quick-tab-btn" data-qtab="ravicor" type="button" role="tab" aria-selected="false">Ravicor</button>
+          <button class="quick-tab-btn" data-qtab="sistema" data-admin-only="true" type="button" role="tab" aria-selected="false">Sistema</button>
+        </div>
+
+        <div class="quick-grid" data-qtab-panel="noc">
+          <button class="quick-btn" data-quick="infra" type="button" title="Problemas ativos de infraestrutura no Zabbix">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 12h-4l-3 9L9 3l-3 9H2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Infra ativa</span>
+          </button>
+          <button class="quick-btn" data-quick="feed_alertas" type="button" title="Espelho dos alertas disparados no Telegram">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Alertas ao Vivo</span>
+          </button>
+          <button class="quick-btn" data-quick="filtros" data-admin-only="true" type="button" title="Filtros dinâmicos do Telegram e histórico #ALT">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Filtros</span>
+          </button>
+          <button class="quick-btn" data-quick="plantao" data-admin-only="true" type="button" title="Relatórios de passagem de turno (.md e PDF)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
+              <polyline points="14 2 14 8 20 8" stroke-linecap="round" stroke-linejoin="round" />
+              <line x1="8" y1="13" x2="16" y2="13" stroke-linecap="round" />
+              <line x1="8" y1="17" x2="13" y2="17" stroke-linecap="round" />
+            </svg>
+            <span>Plantão</span>
+          </button>
+        </div>
+
+        <div class="quick-grid hidden" data-qtab-panel="ftth">
+          <button class="quick-btn" data-quick="ixc" type="button" title="Diagnóstico unificado de cliente (IXC + SmartOLT)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="7" />
+              <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
+            </svg>
+            <span>Cliente IXC</span>
+          </button>
+          <button class="quick-btn" data-quick="olt" type="button" title="Saúde PON a PON de OLT (Zabbix + SmartOLT)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="4" width="20" height="6" rx="1.5" />
+              <rect x="2" y="14" width="20" height="6" rx="1.5" />
+              <circle cx="6" cy="7" r="1" fill="currentColor" />
+              <circle cx="6" cy="17" r="1" fill="currentColor" />
+            </svg>
+            <span>PON / OLT</span>
+          </button>
+          <button class="quick-btn quick-btn-full" data-quick="smartolt" type="button" title="Quedas PON, sinal crítico, offline e busca de ONU no SmartOLT">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="5" r="2.5" />
+              <circle cx="5" cy="19" r="2.5" />
+              <circle cx="19" cy="19" r="2.5" />
+              <path d="M12 7.5V12m0 0l-5.5 4.8M12 12l5.5 4.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>SmartOLT (Quedas &amp; ONUs)</span>
+          </button>
+        </div>
+
+        <div class="quick-grid hidden" data-qtab-panel="ravicor">
+          <button class="quick-btn quick-btn-full" data-quick="sites_externos" type="button" title="Sondas de sites externos (YouTube, WhatsApp, Google...), rotas, DNS e Downdetector">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" stroke-linecap="round" />
+            </svg>
+            <span>Sites &amp; Serviços Externos</span>
+          </button>
+          <button class="quick-btn" data-quick="flow" data-admin-only="true" type="button" title="Tráfego ao vivo, anomalias, eventos DDoS e saúde do coletor Flow">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2L3 7v6c0 5.5 3.8 10.7 9 12 5.2-1.3 9-6.5 9-12V7l-9-5z" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M8 12h2l2-3 2 6 2-3h2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Flow / DDoS</span>
+          </button>
+          <button class="quick-btn" data-quick="ravicor" type="button" title="OLTs, sinal baixo, BRAS, DNS e alertas de sensores">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M7 9h10M7 13h6M7 17h4" stroke-linecap="round" />
+            </svg>
+            <span>Rede Ravicor</span>
+          </button>
+        </div>
+
+        <div class="quick-grid hidden" data-qtab-panel="sistema">
+          <button class="quick-btn" data-quick="saude" type="button" title="Conectividade das APIs, topologia, provedor de IA e logs do webhook">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Saúde APIs</span>
+          </button>
+          <button class="quick-btn" data-quick="consumo" type="button" title="Consumo estimado de tokens e custos (NVIDIA NIM e Gemini)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="12" y1="1" x2="12" y2="23" stroke-linecap="round" />
+              <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Consumo IA</span>
+          </button>
+          <button class="quick-btn quick-btn-full" data-quick="usuarios" data-admin-only="true" type="button" title="Criar, editar, desativar ou redefinir senhas de usuários do painel">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Usuários &amp; Perfis</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Histórico de Verificações -->
+      <section class="sidebar-section sidebar-history">
+        <div class="section-label">
+          <span>Histórico</span>
+          <span class="history-count" id="history-count">0</span>
+        </div>
+        <div class="search-box">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
+          </svg>
+          <input id="busca-conversas" type="search" placeholder="Filtrar investigações..." autocomplete="off" />
+        </div>
+        <ul class="conversation-list" id="lista-conversas"></ul>
+      </section>
+
+      <div class="sidebar-footer">
+        <button class="cost-pill-btn" id="btn-abrir-consumo" data-quick="consumo" data-admin-only="true" type="button" title="Abrir detalhamento de consumo e custos de IA">
+          <span class="cost-pill-label">Consumo IA</span>
+          <span class="cost-pill-value" id="sidebar-cost-val">Carregando...</span>
+        </button>
+        <div class="user-session-bar hidden" id="user-session-bar">
+          <div class="user-session-info">
+            <span class="user-session-name" id="user-session-name">-</span>
+            <span class="user-role-pill" id="user-role-pill">Operacional</span>
+          </div>
+          <div class="user-session-actions">
+            <button class="btn-logout" id="btn-trocar-senha" type="button" title="Alterar minha senha" aria-label="Alterar minha senha">Senha</button>
+            <button class="btn-logout" id="btn-logout" type="button" title="Encerrar sessão">Sair</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Área Principal -->
+    <main class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="btn-menu-mobile" type="button" aria-label="Abrir menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 6h18M3 12h18M3 18h18" stroke-linecap="round" />
+            </svg>
+          </button>
+          <div class="topbar-title-wrap">
+            <h1 class="topbar-title" id="titulo-ativo">Nova verificação</h1>
+            <div class="status-pills" id="status-integracoes" aria-label="Status das integrações"></div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="model-switch" role="group" aria-label="Seleção de modelo"></div>
+
+          <button class="icon-btn hidden" id="btn-exportar-md" type="button" title="Exportar conversa em Markdown (.md)" aria-label="Exportar conversa em Markdown">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke-linecap="round" stroke-linejoin="round" />
+              <polyline points="7 10 12 15 17 10" stroke-linecap="round" stroke-linejoin="round" />
+              <line x1="12" y1="15" x2="12" y2="3" stroke-linecap="round" />
+            </svg>
+          </button>
+
+          <div class="palette-wrap">
+            <button class="icon-btn" id="btn-paleta" type="button" title="Escolher tema de cores" aria-label="Escolher tema de cores" aria-haspopup="true" aria-expanded="false">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" />
+                <circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" />
+                <circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" />
+                <circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" />
+                <path d="M12 2a10 10 0 0 0 0 20c1.4 0 2.5-1.1 2.5-2.5 0-.6-.2-1.2-.6-1.6-.4-.4-.6-1-.6-1.6 0-1.4 1.1-2.5 2.5-2.5h1.7A4.5 4.5 0 0 0 22 9.3C22 5.2 17.5 2 12 2z" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <div class="palette-popover hidden" id="palette-menu" role="menu" aria-label="Paletas de cor">
+              <div class="palette-title">Tema de cores</div>
+              <button class="palette-option" data-set-palette="azul" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#0b65da;"></span>
+                <span>Azul</span>
+              </button>
+              <button class="palette-option" data-set-palette="verde" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#047857;"></span>
+                <span>Verde</span>
+              </button>
+              <button class="palette-option" data-set-palette="vermelho" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#be123c;"></span>
+                <span>Vermelho</span>
+              </button>
+              <button class="palette-option" data-set-palette="ambar" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#c2410c;"></span>
+                <span>Âmbar</span>
+              </button>
+              <button class="palette-option" data-set-palette="roxo" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#6d28d9;"></span>
+                <span>Índigo</span>
+              </button>
+              <button class="palette-option" data-set-palette="grafite" type="button" role="menuitem">
+                <span class="palette-swatch" style="background:#334155;"></span>
+                <span>Grafite</span>
+              </button>
+            </div>
+          </div>
+
+          <button class="icon-btn" id="btn-tema" type="button" title="Alternar modo claro / escuro" aria-label="Alternar modo claro ou escuro">
+            <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" stroke-linecap="round" />
+            </svg>
+            <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Painel Rápido (Oculto por padrão) -->
+      <section class="quick-panel hidden" id="quick-panel" aria-live="polite">
+        <div class="quick-panel-head">
+          <div>
+            <h2 id="quick-panel-title">Consulta rápida</h2>
+            <p id="quick-panel-sub">Leitura direta via API, sem consumo de tokens.</p>
+          </div>
+          <div class="quick-panel-actions">
+            <button class="btn-secondary btn-sm" id="btn-quick-enviar-chat" type="button">Analisar no chat</button>
+            <button class="icon-btn" id="btn-fechar-quick" type="button" aria-label="Fechar painel rápido">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="quick-panel-controls" id="quick-panel-controls"></div>
+        <div class="quick-panel-body" id="quick-panel-body"></div>
+      </section>
+
+      <!-- Fluxo de Conversa -->
+      <section class="chat-feed" id="chat-feed">
+        <div class="empty-state" id="empty-state">
+          <div class="empty-header">
+            <span class="empty-kicker" id="empty-kicker">AI NOC · INVESTIGAÇÃO OPERACIONAL</span>
+            <h2>O que você quer verificar agora?</h2>
+            <p id="empty-subtitle">
+              Cruze Zabbix, IXC, Ravicor e SmartOLT em linguagem natural ou abra uma consulta direta pela barra lateral.
+            </p>
+          </div>
+
+          <div class="starter-grid">
+            <button class="starter-card" type="button" data-prompt="Quais são os problemas de infraestrutura ativos agora no Zabbix? Destaque os críticos por POP.">
+              <span class="starter-tag">Zabbix · Tempo real</span>
+              <strong>Problemas ativos de infraestrutura</strong>
+              <span>Incidentes abertos em backbone, PEs, bordas e OLTs.</span>
+            </button>
+            <button class="starter-card" type="button" data-prompt="Faça um levantamento dos eventos e oscilações (flapping) de infraestrutura das últimas 2 horas.">
+              <span class="starter-tag">Zabbix · 2 horas</span>
+              <strong>Oscilações recentes (flapping)</strong>
+              <span>Interfaces e equipamentos com quedas repetidas na janela.</span>
+            </button>
+            <button class="starter-card" type="button" data-prompt="Verifique o monitoramento de sites externos, rotas de trânsito/IX/CDN, DNS e Downdetector no Ravicor.">
+              <span class="starter-tag">Ravicor · Externo</span>
+              <strong>Sites externos, rotas e DNS</strong>
+              <span>Latência, perda e disponibilidade de apps, trânsito e DNS.</span>
+            </button>
+            <button class="starter-card" type="button" data-prefill="Diagnostique o cliente (IXC + SmartOLT + BRAS): ">
+              <span class="starter-tag">IXC · SmartOLT · BRAS</span>
+              <strong>Diagnóstico completo de cliente</strong>
+              <span>Informe login, IP, serial (ex.: 4 últimos dígitos) ou CTO para cruzar.</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="messages-container" id="messages-container"></div>
+      </section>
+
+      <!-- Barra de Entrada -->
+      <footer class="composer-wrap">
+        <form class="composer" id="form-chat">
+          <textarea
+            id="input-mensagem"
+            rows="1"
+            placeholder="Descreva o incidente, equipamento, site externo, cidade, login ou IP..."
+            autocomplete="off"
+          ></textarea>
+          <div class="composer-actions">
+            <span class="composer-meta" id="composer-meta">Modelo ativo: carregando...</span>
+            <div class="composer-buttons">
+              <button class="btn-secondary btn-sm hidden" id="btn-cancelar" type="button">Interromper</button>
+              <button class="btn-primary btn-send" id="btn-enviar" type="submit" aria-label="Enviar verificação">
+                <span>Enviar</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M5 12h14M13 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
+  <script src="/static/utils.js?v=noc9"></script>
+  <script src="/static/plantao.js?v=noc9"></script>
+  <script src="/static/filtros_alertas.js?v=noc9"></script>
+  <script src="/static/alertas_feed.js?v=noc9"></script>
+  <script src="/static/usuarios.js?v=noc9"></script>
+  <script src="/static/quick_panels.js?v=noc9"></script>
+  <script src="/static/app.js?v=noc9"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+[project]
+name = "ai-noc"
+version = "1.2.0"
+description = "Automação e Painel Investigativo de NOC (Webhook Telegram, Poller Zabbix, IXC, Ravicor e SmartOLT somente leitura)"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+exclude = [".venv", "logs", "docs", "scratch"]
+
+[tool.ruff.lint]
+select = ["F", "E9", "B", "UP006", "UP035", "RUF013"]
+ignore = ["UP007"]
