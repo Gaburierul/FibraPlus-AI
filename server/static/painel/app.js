@@ -20,6 +20,9 @@
     slashAberto: false,
     slashItens: [],
     slashIndice: 0,
+    cmdAberto: false,
+    cmdItens: [],
+    cmdIndice: 0,
     anexosConfig: {
       habilitado: true,
       max_por_mensagem: 3,
@@ -84,6 +87,10 @@
     btnCancelarPasta: document.getElementById("btn-cancelar-pasta"),
     listaPastas: document.getElementById("lista-pastas"),
     slashMenu: document.getElementById("slash-menu"),
+    btnCmdPalette: document.getElementById("btn-cmd-palette"),
+    cmdPalette: document.getElementById("cmd-palette"),
+    cmdInput: document.getElementById("cmd-input"),
+    cmdList: document.getElementById("cmd-list"),
     btnTema: document.getElementById("btn-tema"),
     btnPaleta: document.getElementById("btn-paleta"),
     paletteMenu: document.getElementById("palette-menu"),
@@ -151,6 +158,12 @@
     esc,
     fmtDataCurta,
   });
+  const { abrirAuditoria } = window.NocPainel.createAuditoria({
+    el,
+    esc,
+    fmtDataCurta,
+    extrairTabelaCsv,
+  });
   let abrirQuickPanelRef = null;
   const { abrirFeedAlertas, fecharFeedAlertas } = window.NocPainel.createAlertasFeed({
     el,
@@ -178,6 +191,7 @@
       abrirFeedAlertas,
       fecharFeedAlertas,
       abrirGestaoUsuarios,
+      abrirAuditoria,
       investigarNoChat: (promptTexto) => {
         if (!promptTexto) return;
         fecharQuickPanel();
@@ -2776,6 +2790,201 @@
       } else if (Number(alvo.total_mensagens || 0) > exibidas) {
         await abrirConversa(state.conversaId, { semReattach: true });
       }
+    }
+  });
+
+  /* ---------------------------------------------------------------------- */
+  /* Paleta de Comandos (Ctrl+K / Cmd+K)                                    */
+  /* ---------------------------------------------------------------------- */
+
+  function normalizarBuscaCmd(s) {
+    return String(s || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+  }
+
+  function montarItensPaleta(termoBruto) {
+    const q = normalizarBuscaCmd(termoBruto).trim();
+    const admin = ehAdmin();
+    const itens = [];
+
+    const add = (grupo, titulo, sub, tag, acao) => {
+      if (q) {
+        const hay = normalizarBuscaCmd(`${grupo} ${titulo} ${sub} ${tag}`);
+        if (!hay.includes(q)) return;
+      }
+      itens.push({ grupo, titulo, sub, tag, acao });
+    };
+
+    // 1. Ações rápidas
+    add("Ações", "Nova verificação", "Abrir conversa limpa no chat", "Chat", () => novaVerificacao());
+    add("Ações", "Alternar tema claro / escuro", "Troca entre modo claro e escuro", "Visual", () => alternarTema());
+    if (state.conversaId && el.messagesContainer.children.length > 0) {
+      add("Ações", "Imprimir / Salvar conversa em PDF", "Abrir versão A4 limpa para PDF", "PDF", () => imprimirConversaPdf());
+      add("Ações", "Exportar conversa em Markdown", "Baixar arquivo .md do histórico", ".md", () => exportarConversaMarkdown());
+    }
+
+    // 2. Consultas Rápidas (respeitando RBAC)
+    const rapidas = [
+      ["infra", "Infra Ativa (Zabbix)", "Problemas abertos em tempo real (0 tokens)", false],
+      ["feed_alertas", "Alertas ao Vivo", "Espelho dos disparos do Telegram (#ALT)", false],
+      ["ixc", "Cliente IXC", "Radius, sinal óptico, contrato e radacct", false],
+      ["olt", "PON / OLT (SmartOLT + Zabbix)", "Saúde PON a PON por OLT", false],
+      ["smartolt", "SmartOLT (Quedas & ONUs)", "Quedas PON, sinal crítico e busca de ONU", false],
+      ["sites_externos", "Sites & Serviços Externos", "Sondas Ravicor (YouTube, WhatsApp, DNS) e Downdetector", false],
+      ["ravicor", "Rede Ravicor", "OLTs, sinal baixo, BRAS, DNS e alertas", false],
+      ["flow", "Flow / Anti-DDoS (Ravicor)", "Tráfego ao vivo, anomalias e eventos DDoS", true],
+      ["plantao", "Relatórios de Plantão", "Gerar e baixar relatórios 08h–18h / 18h–08h", true],
+      ["filtros", "Filtros do Telegram", "Configurar severidades e regras hot-reload", true],
+      ["saude", "Saúde das APIs", "Conectividade Zabbix, IXC, Ravicor, SmartOLT e IA", true],
+      ["consumo", "Consumo IA (R$)", "Tokens, gráficos 14d e custos por modelo", true],
+      ["usuarios", "Usuários & Perfis", "Gerenciar contas Suporte e Administrador", true],
+      ["auditoria", "Trilha de Auditoria", "Log de logins, ações admin e Helium/Neon", true],
+    ];
+    rapidas.forEach(([id, nome, desc, soAdmin]) => {
+      if (soAdmin && !admin) return;
+      add("Consultas Rápidas", nome, desc, "0 tokens", () => abrirQuickPanel(id));
+    });
+
+    // 3. Playbooks /
+    obterPlaybooksSlash().forEach((p) => {
+      add("Playbooks", `${p.cmd} — ${p.tag}`, p.desc, "Playbook", () => {
+        fecharQuickPanel();
+        aplicarPlaybookSlash(p);
+      });
+    });
+
+    // 4. Pastas
+    (state.pastas || []).forEach((p) => {
+      add("Pastas", p.nome, `${p.total_conversas ?? 0} conversa(s) vinculada(s)`, "Pasta", () => {
+        state.filtroPastaId = p.id;
+        renderListaPastas();
+        carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+      });
+    });
+
+    // 5. Conversas recentes
+    (state.conversas || []).slice(0, 20).forEach((c) => {
+      const cat = rotuloCategoria(c.categoria);
+      add(
+        "Conversas",
+        c.titulo || "Verificação NOC",
+        `${nomeModeloCurto(c.modelo)} · ${fmtDataCurta(c.atualizada_em)}`,
+        cat || (c.fixada ? "Fixada" : "Chat"),
+        () => abrirConversa(c.id)
+      );
+    });
+
+    return itens.slice(0, 30);
+  }
+
+  function renderPaletaComandos() {
+    if (!el.cmdList) return;
+    const itens = montarItensPaleta(el.cmdInput ? el.cmdInput.value : "");
+    state.cmdItens = itens;
+    state.cmdIndice = Math.min(state.cmdIndice, Math.max(0, itens.length - 1));
+    if (!itens.length) {
+      el.cmdList.innerHTML = `<div style="padding:18px;text-align:center;font-size:12.5px;color:var(--text-muted);">Nenhum resultado encontrado.</div>`;
+      return;
+    }
+    let grupoAtual = "";
+    const html = [];
+    itens.forEach((it, idx) => {
+      if (it.grupo !== grupoAtual) {
+        grupoAtual = it.grupo;
+        html.push(`<div class="cmd-group-label">${esc(grupoAtual)}</div>`);
+      }
+      html.push(`
+        <button class="cmd-item ${idx === state.cmdIndice ? "active" : ""}" type="button" data-cmd-idx="${idx}">
+          <div class="cmd-item-main">
+            <span class="cmd-item-title">${esc(it.titulo)}</span>
+            <span class="cmd-item-sub">${esc(it.sub)}</span>
+          </div>
+          <span class="cmd-item-tag">${esc(it.tag)}</span>
+        </button>`);
+    });
+    el.cmdList.innerHTML = html.join("");
+    const ativo = el.cmdList.querySelector(".cmd-item.active");
+    if (ativo && typeof ativo.scrollIntoView === "function") {
+      ativo.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function abrirPaletaComandos() {
+    if (!el.cmdPalette || !state.auth.autenticado) return;
+    state.cmdAberto = true;
+    state.cmdIndice = 0;
+    if (el.cmdInput) el.cmdInput.value = "";
+    el.cmdPalette.classList.remove("hidden");
+    renderPaletaComandos();
+    if (el.cmdInput) el.cmdInput.focus();
+  }
+
+  function fecharPaletaComandos() {
+    state.cmdAberto = false;
+    state.cmdItens = [];
+    state.cmdIndice = 0;
+    if (el.cmdPalette) el.cmdPalette.classList.add("hidden");
+  }
+
+  function executarItemPaleta(idx) {
+    const item = state.cmdItens[idx];
+    if (!item || typeof item.acao !== "function") return;
+    fecharPaletaComandos();
+    item.acao();
+  }
+
+  if (el.btnCmdPalette) {
+    el.btnCmdPalette.addEventListener("click", abrirPaletaComandos);
+  }
+  if (el.cmdPalette) {
+    el.cmdPalette.addEventListener("click", (e) => {
+      if (e.target === el.cmdPalette) fecharPaletaComandos();
+    });
+  }
+  if (el.cmdInput) {
+    el.cmdInput.addEventListener("input", () => {
+      state.cmdIndice = 0;
+      renderPaletaComandos();
+    });
+    el.cmdInput.addEventListener("keydown", (e) => {
+      if (!state.cmdAberto) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (state.cmdItens.length) {
+          state.cmdIndice = (state.cmdIndice + 1) % state.cmdItens.length;
+          renderPaletaComandos();
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (state.cmdItens.length) {
+          state.cmdIndice = (state.cmdIndice - 1 + state.cmdItens.length) % state.cmdItens.length;
+          renderPaletaComandos();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        executarItemPaleta(state.cmdIndice);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        fecharPaletaComandos();
+      }
+    });
+  }
+  if (el.cmdList) {
+    el.cmdList.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-cmd-idx]");
+      if (!btn) return;
+      executarItemPaleta(Number(btn.dataset.cmdIdx));
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
+      e.preventDefault();
+      if (state.cmdAberto) fecharPaletaComandos();
+      else abrirPaletaComandos();
+    } else if (e.key === "Escape" && state.cmdAberto) {
+      fecharPaletaComandos();
     }
   });
 

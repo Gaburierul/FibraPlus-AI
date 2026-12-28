@@ -70,6 +70,8 @@ def _resumir_historico_sensor(hist: dict[str, Any], *, horas: int = 4) -> dict[s
     latencias: list[float] = []
     jitters: list[float] = []
     perdas: list[float] = []
+    serie_lat_raw: list[dict[str, Any]] = []
+    serie_perda_raw: list[dict[str, Any]] = []
     por_status: dict[str, int] = {}
     incidentes: list[dict[str, Any]] = []
     inc_aberto: dict[str, Any] | None = None
@@ -80,6 +82,7 @@ def _resumir_historico_sensor(hist: dict[str, Any], *, horas: int = 4) -> dict[s
         st_txt = str(p.get("status_text") or _STATUS_SENSOR_RAVICOR.get(st_cod, f"Status {st_cod}"))
         por_status[st_txt] = por_status.get(st_txt, 0) + 1
         ts = str(p.get("timestamp") or "")
+        hora_curta = ts[11:16] if len(ts) >= 16 else ts
 
         vals_dict: dict[str, str] = {}
         for v in (p.get("values") or []):
@@ -94,10 +97,12 @@ def _resumir_historico_sensor(hist: dict[str, Any], *, horas: int = 4) -> dict[s
                 continue
             if "latencia" in vnorm or "ping" in vnorm:
                 latencias.append(vnum)
+                serie_lat_raw.append({"t": hora_curta, "v": round(vnum, 2)})
             elif "jitter" in vnorm:
                 jitters.append(vnum)
             elif "perda" in vnorm or "loss" in vnorm:
                 perdas.append(vnum)
+                serie_perda_raw.append({"t": hora_curta, "v": round(vnum, 2)})
 
         ruim = st_cod not in {6, 2}
         if ruim:
@@ -128,6 +133,12 @@ def _resumir_historico_sensor(hist: dict[str, Any], *, horas: int = 4) -> dict[s
             "ultima": round(arr[-1], 2),
         }
 
+    def _amostrar_serie(arr: list[dict[str, Any]], max_pts: int = 48) -> list[dict[str, Any]]:
+        if len(arr) <= max_pts:
+            return arr
+        passo = (len(arr) - 1) / float(max_pts - 1)
+        return [arr[int(round(i * passo))] for i in range(max_pts)]
+
     return {
         "sensor_id": hist.get("sensor_id"),
         "sensor_nome": hist.get("sensor_name"),
@@ -145,6 +156,8 @@ def _resumir_historico_sensor(hist: dict[str, Any], *, horas: int = 4) -> dict[s
         }
         if perdas
         else None,
+        "serie_latencia": _amostrar_serie(serie_lat_raw),
+        "serie_perda": _amostrar_serie(serie_perda_raw),
         "janelas_degradacao": incidentes[-10:],
         "ultimas_leituras": ultimas[-10:],
     }

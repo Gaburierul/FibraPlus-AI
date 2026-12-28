@@ -7,8 +7,8 @@
   <title>AI NOC — Painel de Investigação</title>
   <link rel="icon" type="image/svg+xml" href="/api/brand/favicon.svg" />
   <link rel="shortcut icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=noc12" />
-  <script src="/static/theme_init.js?v=noc12"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=noc13" />
+  <script src="/static/theme_init.js?v=noc13"></script>
 </head>
 <body>
   <!-- Overlay de Autenticação (User vs Admin) -->
@@ -210,13 +210,22 @@
             </svg>
             <span>Consumo IA</span>
           </button>
-          <button class="quick-btn quick-btn-full" data-quick="usuarios" data-admin-only="true" type="button" title="Criar, editar, desativar ou redefinir senhas de usuários do painel">
+          <button class="quick-btn" data-quick="usuarios" data-admin-only="true" type="button" title="Criar, editar, desativar ou redefinir senhas de usuários do painel">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" stroke-linecap="round" stroke-linejoin="round" />
               <circle cx="9" cy="7" r="4" />
               <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            <span>Usuários &amp; Perfis</span>
+            <span>Usuários</span>
+          </button>
+          <button class="quick-btn" data-quick="auditoria" data-admin-only="true" type="button" title="Trilha de auditoria: logins, alterações de filtros, usuários e uso de Helium/Neon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
+              <polyline points="14 2 14 8 20 8" stroke-linecap="round" stroke-linejoin="round" />
+              <line x1="9" y1="13" x2="15" y2="13" stroke-linecap="round" />
+              <line x1="9" y1="17" x2="13" y2="17" stroke-linecap="round" />
+            </svg>
+            <span>Auditoria</span>
           </button>
         </div>
       </section>
@@ -322,6 +331,14 @@
 
         <div class="topbar-right">
           <div class="model-switch" role="group" aria-label="Seleção de modelo"></div>
+
+          <button class="cmd-trigger-btn" id="btn-cmd-palette" type="button" title="Abrir paleta rápida de comandos e busca (Ctrl+K)" aria-label="Abrir paleta de comandos">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="7" />
+              <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
+            </svg>
+            <kbd>Ctrl+K</kbd>
+          </button>
 
           <button class="icon-btn hidden" id="btn-imprimir-pdf" type="button" title="Imprimir ou salvar conversa em PDF" aria-label="Imprimir ou salvar conversa em PDF">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -522,13 +539,33 @@
     </div>
   </div>
 
+  <!-- Paleta de Comandos (Ctrl+K) -->
+  <div class="cmd-overlay hidden" id="cmd-palette" role="dialog" aria-modal="true" aria-label="Paleta de comandos">
+    <div class="cmd-card">
+      <div class="cmd-search-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
+        </svg>
+        <input id="cmd-input" type="search" placeholder="Buscar conversas, pastas, consultas rápidas ou playbooks..." autocomplete="off" />
+        <kbd class="cmd-esc">Esc</kbd>
+      </div>
+      <div class="cmd-list" id="cmd-list" role="listbox"></div>
+      <div class="cmd-foot">
+        <span>↑↓ navegar · Enter executar</span>
+        <span>Ctrl+K para abrir/fechar</span>
+      </div>
+    </div>
+  </div>
+
   <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
-  <script src="/static/utils.js?v=noc12"></script>
-  <script src="/static/plantao.js?v=noc12"></script>
-  <script src="/static/filtros_alertas.js?v=noc12"></script>
-  <script src="/static/alertas_feed.js?v=noc12"></script>
-  <script src="/static/usuarios.js?v=noc12"></script>
-  <script src="/static/quick_panels.js?v=noc12"></script>
-  <script src="/static/app.js?v=noc12"></script>
+  <script src="/static/utils.js?v=noc13"></script>
+  <script src="/static/plantao.js?v=noc13"></script>
+  <script src="/static/filtros_alertas.js?v=noc13"></script>
+  <script src="/static/alertas_feed.js?v=noc13"></script>
+  <script src="/static/usuarios.js?v=noc13"></script>
+  <script src="/static/auditoria.js?v=noc13"></script>
+  <script src="/static/quick_panels.js?v=noc13"></script>
+  <script src="/static/app.js?v=noc13"></script>
 </body>
 </html>

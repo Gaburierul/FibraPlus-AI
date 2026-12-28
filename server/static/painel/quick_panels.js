@@ -13,8 +13,10 @@
     abrirFeedAlertas,
     fecharFeedAlertas,
     abrirGestaoUsuarios,
+    abrirAuditoria,
     investigarNoChat,
   }) {
+  const { renderLineChartSvg, renderBarChartSvg, renderSegmentedBarSvg } = window.NocPainel.utils;
   // Delegação única para todos os botões "Investigar" por linha das Consultas Rápidas
   if (el.quickPanelBody && !el.quickPanelBody.dataset.investigarBound) {
     el.quickPanelBody.dataset.investigarBound = "1";
@@ -43,7 +45,7 @@
   }
 
   function abrirQuickPanel(modo) {
-    const adminModos = new Set(["filtros", "plantao", "flow", "consumo", "saude", "usuarios"]);
+    const adminModos = new Set(["filtros", "plantao", "flow", "consumo", "saude", "usuarios", "auditoria"]);
     const ehAdmin = Boolean(state.auth && state.auth.papel === "admin");
     if (adminModos.has(modo) && !ehAdmin) {
       return;
@@ -54,11 +56,11 @@
     el.quickPanel.classList.remove("hidden");
     el.quickPanel.classList.toggle(
       "quick-panel-tall",
-      modo === "plantao" || modo === "filtros" || modo === "feed_alertas" || modo === "usuarios"
+      modo === "plantao" || modo === "filtros" || modo === "feed_alertas" || modo === "usuarios" || modo === "auditoria"
     );
     el.btnQuickEnviarChat.classList.toggle(
       "hidden",
-      modo === "consumo" || modo === "plantao" || modo === "filtros" || modo === "feed_alertas" || modo === "usuarios"
+      modo === "consumo" || modo === "plantao" || modo === "filtros" || modo === "feed_alertas" || modo === "usuarios" || modo === "auditoria"
     );
     document.querySelectorAll(".quick-btn, .cost-pill-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.quick === modo);
@@ -250,6 +252,10 @@
       el.quickPanelTitle.textContent = "Usuários & Perfis de Acesso";
       el.quickPanelSub.textContent = "Crie contas de Suporte (somente NVIDIA) ou Administrador, redefina senhas e revogue sessões em tempo real.";
       if (abrirGestaoUsuarios) abrirGestaoUsuarios();
+    } else if (modo === "auditoria") {
+      el.quickPanelTitle.textContent = "Trilha de Auditoria & Segurança";
+      el.quickPanelSub.textContent = "Log consolidado de logins, ações administrativas, filtros do Telegram, anexos e uso de Helium/Neon.";
+      if (abrirAuditoria) abrirAuditoria();
     } else if (modo === "consumo") {
       el.quickPanelTitle.textContent = "Consumo estimado de IA (R$)";
       el.quickPanelSub.textContent = "Tokens e custos estimados de NVIDIA NIM e Gemini (logs/envios.jsonl + histórico do painel).";
@@ -859,6 +865,25 @@
         ? `Painel ${fmtBrl(c.ultimos_30d?.brl_painel)} · Webhook Free Tier`
         : `Webhook ${fmtBrl(c.ultimos_30d?.brl_webhook)} · Painel ${fmtBrl(c.ultimos_30d?.brl_painel)}`;
 
+      const diasGraf = (c.diario_14d || []).slice().reverse();
+      const temCusto = diasGraf.some((d) => Number(d.brl || 0) > 0);
+      const chartConsumo = diasGraf.length
+        ? renderBarChartSvg(
+            diasGraf.map((d) => ({
+              label: String(d.data || "").slice(0, 5),
+              v: temCusto ? Number(d.brl || 0) : Number((d.chamadas_painel || 0) + (d.chamadas_webhook || 0)),
+              tip: `${d.data}: ${fmtBrl(d.brl)} · ${d.chamadas_painel || 0} painel · ${d.chamadas_webhook || 0} webhook`,
+            })),
+            {
+              titulo: temCusto
+                ? "Custo diário estimado (últimos 14 dias)"
+                : "Volume diário de chamadas IA (últimos 14 dias)",
+              subtitulo: temCusto ? "R$ / dia" : "chamadas / dia",
+              cor: "var(--primary)",
+            }
+          )
+        : "";
+
       el.quickPanelBody.innerHTML = `
         <div class="kpi-row">
           <div class="kpi-card">
@@ -882,6 +907,7 @@
             <span class="kpi-label kpi-sub">Câmbio R$ ${Number(c.cotacao_usd_brl || 5.85).toFixed(2)}/US$</span>
           </div>
         </div>
+        ${chartConsumo}
         <div class="table-wrap">
           <table class="noc-table">
             <thead><tr><th>Modelo (30 dias)</th><th>Regime</th><th>Chamadas</th><th>Tokens</th><th>Custo faturado</th></tr></thead>
@@ -1107,6 +1133,21 @@
             .map((w) => `<span class="badge badge-danger">${esc(w.status)} ${esc(w.inicio)}–${esc(w.fim)} (${esc(w.amostras)} min)</span>`)
             .join(" ")}</div>`
         : `<div class="mt-8 text-ok-bold">Sem quedas ou alertas nas últimas ${esc(d.janela_horas || 4)}h.</div>`;
+      const latChart = renderLineChartSvg(d.serie_latencia, {
+        titulo: `Latência — ${nomeAlvo || `Sensor #${sensorId}`}`,
+        unidade: " ms",
+        cor: "var(--primary)",
+      });
+      const perdaChart =
+        Array.isArray(d.serie_perda) && d.serie_perda.some((p) => Number(p.v) > 0)
+          ? renderLineChartSvg(d.serie_perda, {
+              titulo: "Perda de pacotes",
+              unidade: "%",
+              cor: "var(--danger)",
+              valorMin: 0,
+            })
+          : "";
+      const chartsHtml = latChart || perdaChart ? `<div class="svg-charts-grid mt-8">${latChart}${perdaChart}</div>` : "";
       destinoEl.innerHTML = `
         <div class="quick-detail-box mt-8">
           <div class="quick-strip-flex">
@@ -1118,6 +1159,7 @@
             ${jit ? `<span>Jitter: média <strong>${esc(jit.media)} ms</strong> · máx <strong>${esc(jit.max)} ms</strong></span>` : ""}
             ${per ? `<span>Perda: máx <strong>${esc(per.max)}%</strong> (${esc(per.amostras_com_perda)} amostra(s) com perda)</span>` : ""}
           </div>
+          ${chartsHtml}
           ${degHtml}
         </div>`;
     } catch (err) {
@@ -1476,10 +1518,20 @@
         const s = d.summary || {};
         const sec = s.seconds || {};
         const fmtMin = (v) => `${Math.round(Number(v || 0) / 60)} min`;
+        const barOnu = renderSegmentedBarSvg(
+          [
+            { label: "Online", valor: Number(sec.online || 0), cor: "var(--ok)" },
+            { label: "LOS", valor: Number(sec.los || 0), cor: "var(--danger)" },
+            { label: "Energia", valor: Number(sec.power_fail || 0), cor: "var(--warn)" },
+            { label: "Offline", valor: Number(sec.offline || 0), cor: "var(--text-muted)" },
+          ],
+          { titulo: "Disponibilidade nas últimas 24h" }
+        );
         destinoEl.innerHTML = `
           <div class="quick-detail-box">
             <strong>Histórico (${esc(d.from || "24h")} → ${esc(d.to || "agora")}) — <span class="mono">${esc(externalId)}</span></strong>
             <div style="margin-top:4px;">Online: <strong>${esc(s.online_percent ?? "-")}%</strong> · Interrupções: <strong>${esc(s.interruptions ?? 0)}</strong> · LOS: ${fmtMin(sec.los)} · Energia: ${fmtMin(sec.power_fail)} · Offline: ${fmtMin(sec.offline)}</div>
+            ${barOnu}
           </div>`;
         return;
       }

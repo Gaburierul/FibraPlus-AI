@@ -66,6 +66,7 @@ from noc.llm_provider import (  # noqa: E402
 )
 from noc.topologia import carregar_topologia  # noqa: E402
 from noc.alert_store import AlertStore  # noqa: E402
+from noc.auditoria import AuditStore  # noqa: E402
 from noc.auth import (  # noqa: E402
     COOKIE_SESSAO,
     LimitadorLogin,
@@ -122,6 +123,7 @@ chat_jobs = GerenciadorExecucoesChat()
 filtros_alertas_store = GerenciadorFiltrosAlertas()
 alertas_store = AlertStore()
 user_store = UserStore()
+audit_store = AuditStore()
 login_limiter = LimitadorLogin(max_falhas=10, janela_s=300)
 
 app = FastAPI(
@@ -404,10 +406,25 @@ async def auth_login(req: LoginReq, request: Request) -> JSONResponse:
     if sessao is None:
         login_limiter.registrar_falha(ip)
         log_painel.warning("Falha de login no painel | usuario=%s | ip=%s", req.usuario.strip()[:32], ip)
+        audit_store.registrar(
+            "login_falha",
+            usuario=req.usuario.strip()[:32] or "desconhecido",
+            detalhe="Credenciais inválidas ou conta inativa",
+            ip=ip,
+            sucesso=False,
+        )
         raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
 
     login_limiter.limpar(ip)
     log_painel.info("Login realizado no painel | usuario=%s | papel=%s | ip=%s", sessao.usuario, sessao.papel, ip)
+    audit_store.registrar(
+        "login_ok",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        detalhe="Sessão iniciada",
+        ip=ip,
+        sucesso=True,
+    )
     resp = JSONResponse(
         {
             "ok": True,
@@ -422,7 +439,16 @@ async def auth_login(req: LoginReq, request: Request) -> JSONResponse:
 
 
 @app.post("/api/auth/logout")
-async def auth_logout() -> JSONResponse:
+async def auth_logout(request: Request) -> JSONResponse:
+    sessao = _obter_sessao_opcional(request)
+    if sessao is not None:
+        audit_store.registrar(
+            "logout",
+            usuario=sessao.usuario,
+            papel=sessao.papel,
+            detalhe="Sessão encerrada",
+            ip=_ip_cliente(request),
+        )
     resp = JSONResponse({"ok": True, "autenticado": False})
     resp.delete_cookie(
         key=COOKIE_SESSAO,
@@ -437,6 +463,7 @@ async def auth_logout() -> JSONResponse:
 @app.post("/api/auth/alterar-senha")
 async def auth_alterar_senha(
     req: AlterarSenhaReq,
+    request: Request,
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ) -> JSONResponse:
     try:
@@ -451,6 +478,14 @@ async def auth_alterar_senha(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     log_painel.info("Senha alterada pelo próprio usuário | usuario=%s", sessao.usuario)
+    audit_store.registrar(
+        "senha_alterada",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo=sessao.usuario,
+        detalhe="Própria senha atualizada",
+        ip=_ip_cliente(request),
+    )
     resp = JSONResponse({"ok": True, "mensagem": "Senha atualizada com sucesso."})
     return _emitir_cookie_sessao(resp, nova_sessao)
 
@@ -468,6 +503,7 @@ async def api_listar_usuarios(sessao: SessaoUsuario = DEP_ADMIN) -> dict[str, An
 @app.post("/api/usuarios", status_code=201)
 async def api_criar_usuario(
     req: CriarUsuarioReq,
+    request: Request,
     sessao: SessaoUsuario = DEP_ADMIN,
 ) -> dict[str, Any]:
     try:
@@ -481,6 +517,14 @@ async def api_criar_usuario(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     log_painel.info("Usuário criado | por=%s | novo=%s | papel=%s", sessao.usuario, criado["usuario"], criado["papel"])
+    audit_store.registrar(
+        "usuario_criado",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo=criado["usuario"],
+        detalhe=f"Perfil: {criado['papel']}",
+        ip=_ip_cliente(request),
+    )
     return {"ok": True, "usuario": criado}
 
 
@@ -488,6 +532,7 @@ async def api_criar_usuario(
 async def api_atualizar_usuario(
     usuario_id: int,
     req: AtualizarUsuarioReq,
+    request: Request,
     sessao: SessaoUsuario = DEP_ADMIN,
 ) -> dict[str, Any]:
     try:
@@ -508,12 +553,30 @@ async def api_atualizar_usuario(
         "Usuário atualizado | por=%s | alvo=%s | papel=%s | ativo=%s | senha_redefinida=%s",
         sessao.usuario, atualizado["usuario"], atualizado["papel"], atualizado["ativo"], bool(req.nova_senha),
     )
+    campos_alt = []
+    if req.papel is not None:
+        campos_alt.append(f"papel={atualizado['papel']}")
+    if req.ativo is not None:
+        campos_alt.append(f"ativo={atualizado['ativo']}")
+    if req.nova_senha:
+        campos_alt.append("senha_redefinida")
+    if req.nome_exibicao is not None:
+        campos_alt.append("nome_atualizado")
+    audit_store.registrar(
+        "usuario_atualizado",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo=atualizado["usuario"],
+        detalhe=", ".join(campos_alt) or "dados atualizados",
+        ip=_ip_cliente(request),
+    )
     return {"ok": True, "usuario": atualizado}
 
 
 @app.delete("/api/usuarios/{usuario_id}")
 async def api_excluir_usuario(
     usuario_id: int,
+    request: Request,
     sessao: SessaoUsuario = DEP_ADMIN,
 ) -> dict[str, Any]:
     try:
@@ -523,7 +586,35 @@ async def api_excluir_usuario(
     if not removido:
         raise HTTPException(status_code=404, detail="Usuário não encontrado.")
     log_painel.info("Usuário excluído | por=%s | alvo_id=%s", sessao.usuario, usuario_id)
+    audit_store.registrar(
+        "usuario_atualizado",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo=f"id:{usuario_id}",
+        detalhe="conta removida",
+        ip=_ip_cliente(request),
+    )
     return {"ok": True, "id": usuario_id}
+
+
+@app.get("/api/admin/auditoria")
+async def api_listar_auditoria(
+    acao: str = Query(default="", max_length=48),
+    usuario: str = Query(default="", max_length=64),
+    termo: str = Query(default="", max_length=120),
+    somente_falhas: bool = Query(default=False),
+    limite: int = Query(default=120, ge=1, le=500),
+    _: SessaoUsuario = DEP_ADMIN,
+) -> dict[str, Any]:
+    """Consulta a trilha de auditoria administrativa e de segurança (exclusivo Admin)."""
+    return await asyncio.to_thread(
+        audit_store.listar,
+        acao=acao,
+        usuario=usuario,
+        termo=termo,
+        somente_falhas=somente_falhas,
+        limite=limite,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -794,13 +885,22 @@ async def imprimir_conversa_pdf(
 @app.delete("/api/conversas/{conversa_id}")
 async def excluir_conversa(
     conversa_id: str,
+    request: Request,
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ) -> dict[str, Any]:
-    _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
+    conv = _verificar_dono_conversa(store.obter_conversa(conversa_id), sessao)
     chat_jobs.limpar_conversa(conversa_id)
     if not store.excluir_conversa(conversa_id):
         raise HTTPException(status_code=404, detail="Conversa não encontrada.")
     remover_pasta_conversa(conversa_id, base_dir=PASTA_ANEXOS)
+    audit_store.registrar(
+        "conversa_excluida",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo=conversa_id,
+        detalhe=str(conv.get("titulo") or "")[:100],
+        ip=_ip_cliente(request),
+    )
     return {"ok": True, "id": conversa_id}
 
 
@@ -828,6 +928,7 @@ UPLOAD_ARQUIVO = File(...)
 @app.post("/api/conversas/{conversa_id}/anexos", status_code=201)
 async def enviar_anexo_chat(
     conversa_id: str,
+    request: Request,
     arquivo: UploadFile = UPLOAD_ARQUIVO,
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ) -> dict[str, Any]:
@@ -899,6 +1000,14 @@ async def enviar_anexo_chat(
         remover_arquivo_anexo(proc.caminho_relativo, base_dir=PASTA_ANEXOS)
         raise
 
+    audit_store.registrar(
+        "anexo_enviado",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo=f"{conversa_id}/{proc.nome_original}"[:140],
+        detalhe=f"{proc.categoria} ({proc.tamanho_bytes} B)",
+        ip=_ip_cliente(request),
+    )
     return {"anexo": registro}
 
 
@@ -1004,6 +1113,7 @@ def _chamar_investigador(
 async def enviar_mensagem_chat(
     conversa_id: str,
     req: NovaMensagemReq,
+    request: Request,
     sessao: SessaoUsuario = DEP_AUTENTICADO,
 ):
     """Persiste a pergunta, vincula eventuais anexos e inicia a investigação em background via SSE."""
@@ -1068,6 +1178,15 @@ async def enviar_mensagem_chat(
                 titulo=novo_titulo,
                 modelo=model_id,
                 categoria=nova_categoria,
+            )
+        if eh_modelo_pago(model_id):
+            audit_store.registrar(
+                "modelo_pago_usado",
+                usuario=sessao.usuario,
+                papel=sessao.papel,
+                alvo=model_id,
+                detalhe=f"conversa={conversa_id} anexos={len(anexos_validos)}",
+                ip=_ip_cliente(request),
             )
 
     loop = asyncio.get_running_loop()
@@ -1675,11 +1794,12 @@ async def api_listar_relatorios(
 @app.post("/api/relatorios/gerar", status_code=201)
 async def api_gerar_relatorio(
     req: GerarRelatorioReq,
-    _: SessaoUsuario = DEP_ADMIN,
+    request: Request,
+    sessao: SessaoUsuario = DEP_ADMIN,
 ) -> dict[str, Any]:
     termos = [p for p in req.termo.strip().split() if p] if req.termo.strip() else []
     try:
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             gerar_relatorio_plantao,
             tipo=req.tipo,
             data_ref=req.data,
@@ -1688,6 +1808,15 @@ async def api_gerar_relatorio(
             termos=termos,
             pasta=PASTA_RELATORIOS,
         )
+        audit_store.registrar(
+            "relatorio_gerado",
+            usuario=sessao.usuario,
+            papel=sessao.papel,
+            alvo=str(res.get("arquivo") or req.tipo),
+            detalhe=f"turno={req.tipo} escopo={req.escopo}",
+            ip=_ip_cliente(request),
+        )
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception as exc:  # noqa: BLE001
@@ -1748,7 +1877,8 @@ async def api_imprimir_relatorio(
 @app.delete("/api/relatorios/{arquivo}")
 async def api_excluir_relatorio(
     arquivo: str,
-    _: SessaoUsuario = DEP_ADMIN,
+    request: Request,
+    sessao: SessaoUsuario = DEP_ADMIN,
 ) -> dict[str, Any]:
     try:
         apagou = await asyncio.to_thread(excluir_relatorio, arquivo, PASTA_RELATORIOS)
@@ -1756,6 +1886,14 @@ async def api_excluir_relatorio(
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if not apagou:
         raise HTTPException(status_code=404, detail="Relatório não encontrado.")
+    audit_store.registrar(
+        "relatorio_excluido",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo=arquivo,
+        detalhe="Relatório removido",
+        ip=_ip_cliente(request),
+    )
     return {"ok": True, "arquivo": arquivo}
 
 
@@ -1780,7 +1918,8 @@ async def api_obter_filtros_alertas(_: SessaoUsuario = DEP_ADMIN) -> dict[str, A
 @app.put("/api/filtros-alertas")
 async def api_salvar_filtros_alertas(
     req: SalvarFiltrosAlertasReq,
-    _: SessaoUsuario = DEP_ADMIN,
+    request: Request,
+    sessao: SessaoUsuario = DEP_ADMIN,
 ) -> JSONResponse:
     try:
         estado = await asyncio.to_thread(
@@ -1788,6 +1927,14 @@ async def api_salvar_filtros_alertas(
             req.config,
             versao_esperada=req.versao_arquivo,
             forcar=req.forcar,
+        )
+        audit_store.registrar(
+            "filtros_salvos",
+            usuario=sessao.usuario,
+            papel=sessao.papel,
+            alvo="config/filtros_alertas.json",
+            detalhe="Regras de envio do Telegram atualizadas",
+            ip=_ip_cliente(request),
         )
         return JSONResponse(estado, status_code=200)
     except ValidationError as exc:
@@ -1806,8 +1953,20 @@ async def api_salvar_filtros_alertas(
 
 
 @app.post("/api/filtros-alertas/reset")
-async def api_resetar_filtros_alertas(_: SessaoUsuario = DEP_ADMIN) -> dict[str, Any]:
-    return await asyncio.to_thread(filtros_alertas_store.restaurar_padrao)
+async def api_resetar_filtros_alertas(
+    request: Request,
+    sessao: SessaoUsuario = DEP_ADMIN,
+) -> dict[str, Any]:
+    res = await asyncio.to_thread(filtros_alertas_store.restaurar_padrao)
+    audit_store.registrar(
+        "filtros_reset",
+        usuario=sessao.usuario,
+        papel=sessao.papel,
+        alvo="config/filtros_alertas.json",
+        detalhe="Filtros restaurados para o padrão",
+        ip=_ip_cliente(request),
+    )
+    return res
 
 
 @app.post("/api/filtros-alertas/simular")

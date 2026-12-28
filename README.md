@@ -15,14 +15,16 @@ Integra **Zabbix 7.x**, **IXC Provedor**, **Ravicor v7.2** e **SmartOLT** em mod
   - Filtros dinâmicos com *hot-reload* em `config/filtros_alertas.json` e espelho em tempo real na aba **Alertas ao Vivo** do painel.
 - **Painel Web de Investigação (`server/painel.py`):**
   - IA investigativa com execução contínua em segundo plano (reconexão automática ao trocar de aba/tela), isolamento estrito por conversa e 20 ferramentas somente leitura.
-  - Consultas rápidas diretas de **0 tokens** organizadas por serviço (`NOC`, `FTTH`, `Ravicor`, `Sistema`), além de geração determinística de relatórios de passagem de plantão (`.md` e PDF).
-  - Personalização de tema claro/escuro, 6 paletas de cores e marca configurável por ambiente (`NOC_BRAND_NAME`, `NOC_BRAND_MONOGRAM`, `NOC_ASN`).
+  - **Anexos seguros no chat:** upload, *drag-and-drop* e `Ctrl+V` de imagens (`PNG`/`JPEG`/`WebP` re-encodadas sem EXIF) e arquivos (`.txt`, `.log`, `.cfg`, `.csv`, `.json`, `.pdf`, `.xlsx`) com validação por *magic bytes*, cota global de disco (`NOC_ANEXOS_MAX_DISCO_MB`) e mascaramento automático de credenciais de roteadores e CPF antes do envio à IA.
+  - **Produtividade e organização:** pastas personalizadas com cores e *drag-and-drop*, renomeação livre, fixação (*Pin*), classificação automática de tags (`Backbone`, `FTTH`, `Cliente`, `Borda`, `Externo`), playbooks com `/`, paleta de comandos (`Ctrl+K`), edição/regeneração do último turno, exportação `.md`/PDF/CSV e resumo limpo para O.S.
+  - Consultas rápidas diretas de **0 tokens** organizadas por serviço (`NOC`, `FTTH`, `Ravicor`, `Sistema`) com botão **Investigar** por linha, mini-gráficos SVG inline (latência/perda, consumo 14d e disponibilidade 24h de ONU) e relatórios de passagem de plantão (`.md` e PDF).
+  - Interface responsiva (monitores, notebooks, tablets e celulares), tema claro/escuro, 6 paletas de cores e marca configurável por ambiente (`NOC_BRAND_NAME`, `NOC_BRAND_MONOGRAM`, `NOC_ASN`).
 - **Camada de IA (NVIDIA NIM + Fallback opcional Gemini):**
   - **Webhook / Telegram:** usa NVIDIA NIM como provedor principal para gerar hipóteses curtas sob travas anti-alucinação, com fallback automático para Google Gemini em caso de indisponibilidade e fallback determinístico caso ambos falhem.
   - **Painel Web:** opera com IA unificada na NVIDIA NIM; modelos pagos opcionais ficam restritos exclusivamente ao perfil `admin`.
 - **Segurança e Controle de Acesso (RBAC):**
   - Sessões assinadas (`HMAC-SHA256`) em cookie `HttpOnly` + `SameSite=Lax`, senhas em SQLite com `PBKDF2-HMAC-SHA256` (200.000 iterações), proteção contra força bruta (`429`), validação CSRF (`Origin`/`Referer`/`Sec-Fetch-Site`), headers de segurança HTTP (incluindo CSP estrita) e revogação instantânea de sessão.
-  - Gestão de usuários diretamente na interface (**Sistema → Usuários & Perfis**).
+  - Gestão de usuários (**Sistema → Usuários**) e **Trilha de Auditoria** administrativa em SQLite (`logs/painel_auditoria.sqlite3`, **Sistema → Auditoria**) registrando logins, falhas de autenticação, alterações de filtros, anexos e uso de modelos pagos.
 
 ---
 
@@ -162,7 +164,8 @@ pip-audit --local
 
 ## Arquitetura do Projeto
 
-- `noc/auth.py` — Sessões assinadas (`HMAC-SHA256`), `UserStore` em SQLite (`PBKDF2-HMAC-SHA256`), rate limiting e controle RBAC (`user` vs. `admin`).
+- `noc/auth.py` & `noc/auditoria.py` — Sessões assinadas (`HMAC-SHA256`), `UserStore` em SQLite (`PBKDF2-HMAC-SHA256`), rate limiting, controle RBAC (`user` vs. `admin`) e trilha de auditoria administrativa.
+- `noc/anexos.py` — Validação segura de anexos por *magic bytes*, re-encoding de imagens (`Pillow`), extração local (`pypdf`/`openpyxl`), mascaramento de segredos de rede/LGPD e cota global de disco.
 - `noc/branding.py` — Identidade visual, ASN e caminho da base topológica configuráveis via `.env`.
 - `noc/llm_provider.py` — Camada unificada NVIDIA NIM (JSON + SSE + Function Calling) com fallback opcional para Google Gemini.
 - `noc/analyzer.py` — Análise de incidentes no webhook com pseudonimização LGPD e guardrails anti-alucinação.
