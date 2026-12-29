@@ -129,3 +129,89 @@ def test_resumir_historico_sensor_gera_series_amostradas_para_svg():
     assert res["serie_latencia"][0]["t"] == "10:00"
     assert res["serie_latencia"][-1]["t"] == "13:59"
     assert res["latencia_ms"]["min"] == 12.5
+
+
+def test_edicao_completa_usuario_login_nome_senha_transfere_dados_e_renova_sessao(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    painel, cli_admin = _setup_painel(tmp_path, monkeypatch)
+
+    # Usuário suporte3 cria uma pasta e uma conversa antes de ter o login renomeado
+    cli_u = TestClient(painel.app)
+    assert cli_u.post("/api/auth/login", json={"usuario": "suporte3", "senha": "SuporteTres123!"}).status_code == 200
+    pasta_u = cli_u.post("/api/pastas", json={"nome": "Meus Chamados"}).json()["pasta"]
+    conv_u = cli_u.post("/api/conversas", json={"titulo": "Incidente 1", "pasta_id": pasta_u["id"]}).json()
+
+    # Admin loga e busca o ID de suporte3
+    assert cli_admin.post("/api/auth/login", json={"usuario": "admin", "senha": "AdminSenha123!"}).status_code == 200
+    lista = cli_admin.get("/api/usuarios").json()["usuarios"]
+    alvo = next(u for u in lista if u["usuario"] == "suporte3")
+    admin_row = next(u for u in lista if u["usuario"] == "admin")
+
+    # Tentar renomear para um login já existente ('admin') -> HTTP 422
+    r_dup = cli_admin.patch(f"/api/usuarios/{alvo['id']}", json={"usuario": "admin"})
+    assert r_dup.status_code == 422
+
+    # Senha composta apenas por espaços deve ser rejeitada -> HTTP 422
+    r_esp = cli_admin.patch(f"/api/usuarios/{alvo['id']}", json={"nova_senha": "        "})
+    assert r_esp.status_code == 422
+
+    # Edita TUDO de suporte3: login, nome, perfil e senha
+    r_edit = cli_admin.patch(
+        f"/api/usuarios/{alvo['id']}",
+        json={
+            "usuario": "suporte.novo",
+            "nome_exibicao": "João Suporte N2",
+            "papel": "admin",
+            "ativo": True,
+            "nova_senha": "NovaSenhaForte99!",
+        },
+    )
+    assert r_edit.status_code == 200, r_edit.text
+    editado = r_edit.json()["usuario"]
+    assert editado["usuario"] == "suporte.novo"
+    assert editado["nome_exibicao"] == "João Suporte N2"
+    assert editado["papel"] == "admin"
+
+    # Sessão antiga de suporte3 foi revogada (401) e login antigo falha (401)
+    assert cli_u.get("/api/config").status_code == 401
+    assert cli_u.post("/api/auth/login", json={"usuario": "suporte3", "senha": "SuporteTres123!"}).status_code == 401
+
+    # Novo login + nova senha autenticam e enxergam a pasta e conversa transferidas
+    cli_novo = TestClient(painel.app)
+    assert cli_novo.post(
+        "/api/auth/login", json={"usuario": "suporte.novo", "senha": "NovaSenhaForte99!"}
+    ).status_code == 200
+    assert any(p["id"] == pasta_u["id"] for p in cli_novo.get("/api/pastas").json()["pastas"])
+    assert cli_novo.get(f"/api/conversas/{conv_u['id']}").status_code == 200
+
+    # Próprio admin pode editar o próprio nome e login sem perder a sessão (cookie renovado)
+    r_self = cli_admin.patch(
+        f"/api/usuarios/{admin_row['id']}",
+        json={"usuario": "admin.noc", "nome_exibicao": "Admin Principal"},
+    )
+    assert r_self.status_code == 200
+    assert r_self.json()["sessao_atualizada"] is True
+    assert r_self.json()["usuario_atual"] == "admin.noc"
+    # Continua autenticado imediatamente usando o novo cookie
+    me = cli_admin.get("/api/auth/me").json()
+    assert me["autenticado"] is True
+    assert me["usuario"] == "admin.noc"
+
+    # Trilha de auditoria registrou a troca de login sem vazar a nova senha
+    r_aud = cli_admin.get("/api/admin/auditoria?acao=usuario_atualizado")
+    assert r_aud.status_code == 200
+    assert "login=suporte3->suporte.novo" in r_aud.text
+    assert "NovaSenhaForte99!" not in r_aud.text
+
+    # Hardening contra reutilização de login após exclusão: novo usuário com mesmo login não herda dados antigos
+    assert cli_admin.delete(f"/api/usuarios/{alvo['id']}").status_code == 200
+    r_rec = cli_admin.post(
+        "/api/usuarios",
+        json={"usuario": "suporte.novo", "nome_exibicao": "Outro Operador", "papel": "user", "senha": "OutraSenhaForte1!"},
+    )
+    assert r_rec.status_code == 201
+    cli_rec = TestClient(painel.app)
+    assert cli_rec.post("/api/auth/login", json={"usuario": "suporte.novo", "senha": "OutraSenhaForte1!"}).status_code == 200
+    assert cli_rec.get("/api/pastas").json()["pastas"] == []
+    assert cli_rec.get(f"/api/conversas/{conv_u['id']}").status_code == 403

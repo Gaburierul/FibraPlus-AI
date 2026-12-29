@@ -743,6 +743,19 @@ class ChatStore:
             conn.commit()
             return cur.rowcount > 0
 
+    def transferir_dono(self, dono_antigo: str, dono_novo: str) -> dict[str, int]:
+        """Transfere conversas, pastas e anexos ao renomear o login de um usuário."""
+        antigo = (dono_antigo or "").strip()
+        novo = (dono_novo or "").strip()
+        if not antigo or not novo or antigo == novo:
+            return {"conversas": 0, "pastas": 0, "anexos": 0}
+        with self._lock, self._conectar() as conn:
+            c1 = conn.execute("UPDATE conversas SET dono = ? WHERE dono = ?", (novo, antigo)).rowcount
+            c2 = conn.execute("UPDATE pastas SET dono = ? WHERE dono = ?", (novo, antigo)).rowcount
+            c3 = conn.execute("UPDATE anexos SET dono = ? WHERE dono = ?", (novo, antigo)).rowcount
+            conn.commit()
+        return {"conversas": int(c1), "pastas": int(c2), "anexos": int(c3)}
+
     def salvar_mensagem(
         self,
         conversa_id: str,

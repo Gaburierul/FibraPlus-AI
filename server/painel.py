@@ -221,6 +221,7 @@ class CriarUsuarioReq(BaseModel):
 
 
 class AtualizarUsuarioReq(BaseModel):
+    usuario: str | None = Field(default=None, min_length=3, max_length=32)
     nome_exibicao: str | None = Field(default=None, max_length=60)
     papel: str | None = Field(default=None, pattern="^(admin|user)$")
     ativo: bool | None = None
@@ -534,11 +535,14 @@ async def api_atualizar_usuario(
     req: AtualizarUsuarioReq,
     request: Request,
     sessao: SessaoUsuario = DEP_ADMIN,
-) -> dict[str, Any]:
+) -> JSONResponse:
+    alvo_antes = await asyncio.to_thread(user_store.obter_usuario_por_id, usuario_id)
+    login_anterior = str(alvo_antes["usuario"]) if alvo_antes else None
     try:
         atualizado = await asyncio.to_thread(
             user_store.atualizar_usuario,
             usuario_id,
+            usuario=req.usuario,
             nome_exibicao=req.nome_exibicao,
             papel=req.papel,
             ativo=req.ativo,
@@ -549,11 +553,19 @@ async def api_atualizar_usuario(
         raise HTTPException(status_code=404, detail="Usuário não encontrado.") from None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    login_novo = str(atualizado["usuario"])
+    renomeou_login = bool(login_anterior and login_anterior != login_novo)
+    if renomeou_login and login_anterior:
+        await asyncio.to_thread(store.transferir_dono, login_anterior, login_novo)
+
     log_painel.info(
-        "Usuário atualizado | por=%s | alvo=%s | papel=%s | ativo=%s | senha_redefinida=%s",
-        sessao.usuario, atualizado["usuario"], atualizado["papel"], atualizado["ativo"], bool(req.nova_senha),
+        "Usuário atualizado | por=%s | alvo=%s | papel=%s | ativo=%s | senha_redefinida=%s | login_alterado=%s",
+        sessao.usuario, login_novo, atualizado["papel"], atualizado["ativo"], bool(req.nova_senha), renomeou_login,
     )
     campos_alt = []
+    if renomeou_login:
+        campos_alt.append(f"login={login_anterior}->{login_novo}")
     if req.papel is not None:
         campos_alt.append(f"papel={atualizado['papel']}")
     if req.ativo is not None:
@@ -566,11 +578,25 @@ async def api_atualizar_usuario(
         "usuario_atualizado",
         usuario=sessao.usuario,
         papel=sessao.papel,
-        alvo=atualizado["usuario"],
+        alvo=login_novo,
         detalhe=", ".join(campos_alt) or "dados atualizados",
         ip=_ip_cliente(request),
     )
-    return {"ok": True, "usuario": atualizado}
+
+    editou_propria = bool(login_anterior and login_anterior == sessao.usuario)
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "usuario": atualizado,
+            "sessao_atualizada": editou_propria,
+            "usuario_atual": login_novo if editou_propria else sessao.usuario,
+        }
+    )
+    if editou_propria:
+        nova_sessao = await asyncio.to_thread(user_store.obter_sessao_por_id, usuario_id)
+        if nova_sessao is not None:
+            _emitir_cookie_sessao(resp, nova_sessao)
+    return resp
 
 
 @app.delete("/api/usuarios/{usuario_id}")
@@ -579,19 +605,24 @@ async def api_excluir_usuario(
     request: Request,
     sessao: SessaoUsuario = DEP_ADMIN,
 ) -> dict[str, Any]:
+    alvo_antes = await asyncio.to_thread(user_store.obter_usuario_por_id, usuario_id)
+    login_excluido = str(alvo_antes["usuario"]) if alvo_antes else ""
     try:
         removido = await asyncio.to_thread(user_store.excluir_usuario, usuario_id, ator_usuario=sessao.usuario)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     if not removido:
         raise HTTPException(status_code=404, detail="Usuário não encontrado.")
-    log_painel.info("Usuário excluído | por=%s | alvo_id=%s", sessao.usuario, usuario_id)
+    if login_excluido:
+        # Isola dados residuais em namespace inválido para login, evitando vazamento se o login for reutilizado no futuro.
+        await asyncio.to_thread(store.transferir_dono, login_excluido, f"excluido#{usuario_id}:{login_excluido}")
+    log_painel.info("Usuário excluído | por=%s | alvo=%s | alvo_id=%s", sessao.usuario, login_excluido or f"id:{usuario_id}", usuario_id)
     audit_store.registrar(
         "usuario_atualizado",
         usuario=sessao.usuario,
         papel=sessao.papel,
-        alvo=f"id:{usuario_id}",
-        detalhe="conta removida",
+        alvo=login_excluido or f"id:{usuario_id}",
+        detalhe=f"conta removida (id={usuario_id})",
         ip=_ip_cliente(request),
     )
     return {"ok": True, "id": usuario_id}

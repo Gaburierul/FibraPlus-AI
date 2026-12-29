@@ -157,6 +157,13 @@
     el,
     esc,
     fmtDataCurta,
+    onSessaoAtualizada: (novoLogin) => {
+      if (!novoLogin) return;
+      state.auth.usuario = novoLogin;
+      if (el.userSessionName) el.userSessionName.textContent = novoLogin;
+      carregarPastas();
+      carregarConversas(el.buscaConversas ? el.buscaConversas.value : "");
+    },
   });
   const { abrirAuditoria } = window.NocPainel.createAuditoria({
     el,

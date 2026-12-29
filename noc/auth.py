@@ -175,6 +175,8 @@ def _validar_nome_usuario(usuario: str) -> str:
 
 def _validar_senha(senha: str) -> str:
     s = senha or ""
+    if not s.strip():
+        raise ValueError("A senha não pode conter apenas espaços em branco.")
     if len(s) < _SENHA_MIN_CHARS or len(s) > 128:
         raise ValueError(f"A senha deve ter entre {_SENHA_MIN_CHARS} e 128 caracteres.")
     if s.strip().lower() in _SENHAS_FRACAS:
@@ -390,14 +392,17 @@ class UserStore:
             existe = conn.execute("SELECT 1 FROM usuarios WHERE usuario = ?", (u,)).fetchone()
             if existe is not None:
                 raise ValueError(f"O usuário '{u}' já existe.")
-            cur = conn.execute(
-                """
-                INSERT INTO usuarios
-                    (usuario, nome_exibicao, papel, senha_hash, ativo, token_versao, criado_em, atualizado_em)
-                VALUES (?, ?, ?, ?, 1, 1, ?, ?)
-                """,
-                (u, nome, p, hash_senha(s), agora, agora),
-            )
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO usuarios
+                        (usuario, nome_exibicao, papel, senha_hash, ativo, token_versao, criado_em, atualizado_em)
+                    VALUES (?, ?, ?, ?, 1, 1, ?, ?)
+                    """,
+                    (u, nome, p, hash_senha(s), agora, agora),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"O usuário '{u}' já existe.") from exc
             uid = int(cur.lastrowid)
             row = conn.execute(
                 """
@@ -421,10 +426,39 @@ class UserStore:
             ).fetchone()
         return int(row[0])
 
+    def obter_usuario_por_id(self, usuario_id: int) -> dict[str, Any] | None:
+        uid = int(usuario_id)
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(
+                """
+                SELECT id, usuario, nome_exibicao, papel, ativo, criado_em, atualizado_em, ultimo_login_em
+                FROM usuarios WHERE id = ?
+                """,
+                (uid,),
+            ).fetchone()
+        return self._row_publico(row) if row is not None else None
+
+    def obter_sessao_por_id(self, usuario_id: int) -> SessaoUsuario | None:
+        uid = int(usuario_id)
+        with self._lock, self._conectar() as conn:
+            row = conn.execute(
+                "SELECT usuario, nome_exibicao, papel, ativo, token_versao FROM usuarios WHERE id = ?",
+                (uid,),
+            ).fetchone()
+        if row is None or not bool(row["ativo"]):
+            return None
+        return SessaoUsuario(
+            usuario=str(row["usuario"]),
+            papel=str(row["papel"]),
+            token_versao=int(row["token_versao"]),
+            nome_exibicao=str(row["nome_exibicao"] or row["usuario"]),
+        )
+
     def atualizar_usuario(
         self,
         usuario_id: int,
         *,
+        usuario: str | None = None,
         nome_exibicao: str | None = None,
         papel: str | None = None,
         ativo: bool | None = None,
@@ -445,6 +479,7 @@ class UserStore:
             papel_atual = str(alvo["papel"])
             ativo_atual = bool(alvo["ativo"])
 
+            novo_login = _validar_nome_usuario(usuario) if usuario is not None else alvo_login
             novo_papel = _validar_papel(papel) if papel is not None else papel_atual
             novo_ativo = bool(ativo) if ativo is not None else ativo_atual
 
@@ -464,8 +499,19 @@ class UserStore:
             valores: list[Any] = []
             rotacionar_token = False
 
+            if novo_login != alvo_login:
+                conflito = conn.execute(
+                    "SELECT 1 FROM usuarios WHERE usuario = ? AND id != ?",
+                    (novo_login, uid),
+                ).fetchone()
+                if conflito is not None:
+                    raise ValueError(f"O usuário '{novo_login}' já existe.")
+                campos.append("usuario = ?")
+                valores.append(novo_login)
+                rotacionar_token = True
+
             if nome_exibicao is not None:
-                nome_limpo = " ".join(nome_exibicao.split())[:60] or alvo_login
+                nome_limpo = " ".join(nome_exibicao.split())[:60] or novo_login
                 campos.append("nome_exibicao = ?")
                 valores.append(nome_limpo)
             if papel is not None and novo_papel != papel_atual:
@@ -489,7 +535,10 @@ class UserStore:
                 campos.append("atualizado_em = ?")
                 valores.append(_agora_iso())
                 valores.append(uid)
-                conn.execute(f"UPDATE usuarios SET {', '.join(campos)} WHERE id = ?", valores)
+                try:
+                    conn.execute(f"UPDATE usuarios SET {', '.join(campos)} WHERE id = ?", valores)
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError(f"O usuário '{novo_login}' já existe.") from exc
 
             row = conn.execute(
                 """
